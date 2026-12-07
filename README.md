@@ -105,8 +105,8 @@ Before pressing Return in the previous step, add the following to the end of you
 The results will also be saved to a file named `plugin_list.txt` on your Desktop. If the file already exists, it will be overwritten.
 
 
-## Limitations
-- If the plugin version is not found in the project file, the script will try to retrieve it from the plugin installed on your Mac. So the plugin version number can be different from the one actually used in the project. Sorry.
+## :warning: Limitations
+- If the plugin version is not found in the project file, the script will try to retrieve it from the plugin installed on your Mac. So the plugin version number can be different from the one actually used in the project.
 - Architecture information (Intel, ARM) comes from the plugin installed on your Mac, not from the Ableton project itself.
 
 
