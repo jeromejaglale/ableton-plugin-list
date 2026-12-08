@@ -57,6 +57,11 @@ def _fmt_ver(ver: str) -> str:
     return v if v.lower().startswith("v") else f"v{v}"
 
 
+def _format_title(name: str, xml_version: str) -> str:
+    proj_ver_fmt = _fmt_ver(xml_version)
+    return f"{name} {proj_ver_fmt}" if proj_ver_fmt else name
+
+
 def _version_sort_key(ver_str: str) -> tuple[tuple[int, ...], str]:
     """Build a comparable version key from a version string like '6.0.4.6366 (123)'."""
     cleaned = re.sub(r"\s*\[[^\]]+\]\s*$", "", ver_str).strip()
@@ -408,11 +413,9 @@ class PluginInspector:
         arch: str,
         found_locally: bool,
     ) -> str:
+        title = _format_title(name, xml_version)
         if not found_locally:
-            return f"{name} | not found locally"
-
-        proj_ver_fmt = _fmt_ver(xml_version)
-        title = f"{name} {proj_ver_fmt}" if proj_ver_fmt else name
+            return f"{title} | not found locally"
 
         local_ver_fmt = _fmt_ver(local_version)
         local_part = f"local: {local_ver_fmt}" if local_ver_fmt else "local: version unknown"
@@ -431,6 +434,7 @@ class PluginInspector:
             norm_name = normalize(lookup_name)
             resolved_fmt, bundles = self._find_bundles_with_format(p["format"], lookup_name, p["detail"])
             proj_ver_fmt = _fmt_ver(p["xml_version"])
+            project_label = _format_title(name, p["xml_version"])
 
             if not bundles:
                 line = self._build_line(
@@ -443,6 +447,7 @@ class PluginInspector:
                 )
                 entry = {
                     "name": name,
+                    "project_label": project_label,
                     "line": line,
                     "_raw_local_ver": "",
                 }
@@ -468,6 +473,7 @@ class PluginInspector:
 
                 entry = {
                     "name": name,
+                    "project_label": project_label,
                     "line": line,
                     "_raw_local_ver": local_ver,
                 }
@@ -507,6 +513,7 @@ def main() -> None:
     parser.add_argument("target", type=Path, help="Path to an .als file or a root folder containing Ableton projects")
     parser.add_argument("--include-backups", action="store_true", help="Include Ableton Backup folders when scanning")
     parser.add_argument("--names-only", action="store_true", help="Display only plugin names")
+    parser.add_argument("--no-local", action="store_true", help="Hide local plugin info (version, format, architecture)")
     args = parser.parse_args()
 
     target = args.target.expanduser().resolve()
@@ -529,6 +536,8 @@ def main() -> None:
 
         if args.names_only:
             display_items = list(dict.fromkeys(p["name"] for p in plugins))
+        elif args.no_local:
+            display_items = list(dict.fromkeys(p["project_label"] for p in plugins))
         else:
             display_items = [p["line"] for p in plugins]
 
