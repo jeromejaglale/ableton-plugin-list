@@ -238,8 +238,28 @@ def read_plist_version(bundle_path: Path) -> str:
     data = read_plist(bundle_path / "Contents" / "Info.plist")
     short_v = str(data.get("CFBundleShortVersionString", "")).strip()
     build_v = str(data.get("CFBundleVersion", "")).strip()
+
+    # Decode packed Audio Unit versions.
+    if bundle_path.suffix == ".component":
+        for component in data.get("AudioComponents", []):
+            version = component.get("version")
+
+            if type(version) is int and 0 <= version <= 0xFFFFFFFF:
+                decoded = (
+                    f"{version >> 16}."
+                    f"{(version >> 8) & 0xFF}."
+                    f"{version & 0xFF}"
+                )
+
+                if short_v == str(version):
+                    short_v = decoded
+
+                if build_v == str(version):
+                    build_v = decoded
+
     if short_v and build_v and short_v != build_v:
         return f"{short_v} ({build_v})"
+
     return short_v or build_v
 
 
