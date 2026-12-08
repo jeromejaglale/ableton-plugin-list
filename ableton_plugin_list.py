@@ -97,10 +97,19 @@ def format_display_name(raw_name: str, vendor: str) -> str:
     return name
 
 
-def format_project_title(name: str, xml_version: str, enabled: bool) -> str:
+def format_formats_tag(formats: list[str]) -> str:
+    ordered = [fmt for fmt in FORMAT_ORDER if fmt in formats]
+    extras = sorted({fmt for fmt in formats if fmt not in FORMAT_ORDER})
+    return f"[{', '.join(ordered + extras)}]" if (ordered or extras) else ""
+
+
+def format_project_title(name: str, xml_version: str, formats: list[str], any_enabled: bool) -> str:
     ver = format_version(xml_version)
     base = f"{name} {ver}" if ver else name
-    return base if enabled else f"{base} [disabled]"
+    fmt_tag = format_formats_tag(formats)
+    if fmt_tag:
+        base = f"{base} {fmt_tag}"
+    return base if any_enabled else f"{base} [disabled]"
 
 
 def _extract_plugin_info(elem: ET.Element, base_fmt: str) -> dict | None:
@@ -272,29 +281,36 @@ class PluginInspector:
             self.arch_cache[bundle] = detect_bundle_arch(bundle)
         return self.arch_cache[bundle]
 
-    def _bundles_by_format_for_plugin(self, raw_plugin: dict) -> dict[str, list[Path]]:
+    def _bundles_by_format_for_plugin(self, raw_names: list[str], details: list[str]) -> dict[str, list[Path]]:
         found: dict[str, list[Path]] = {fmt: [] for fmt in FORMAT_ORDER}
-        detail = raw_plugin["detail"]
-        if detail:
+
+        def add_bundle(fmt: str, path: Path) -> None:
+            bucket = found.setdefault(fmt, [])
+            if path not in bucket:
+                bucket.append(path)
+
+        for detail in details:
+            if not detail:
+                continue
             dpath = Path(detail)
             if dpath.exists():
                 for candidate in (dpath, *dpath.parents):
                     fmt = BUNDLE_SUFFIX_FORMATS.get(candidate.suffix)
                     if fmt and candidate.is_dir():
-                        found[fmt].append(candidate)
-                        return found
+                        add_bundle(fmt, candidate)
+                        break
 
         self._ensure_bundles()
-        key = normalize(raw_plugin["raw_name"])
-        if not key:
-            return found
+        keys = [k for raw_name in raw_names if (k := normalize(raw_name))]
+        for key in keys:
+            for fmt in FORMAT_ORDER:
+                for bundle in self.bundles_by_format.get(fmt, {}).get(key, ()):
+                    add_bundle(fmt, bundle)
 
-        for fmt in FORMAT_ORDER:
-            found[fmt] = list(self.bundles_by_format.get(fmt, {}).get(key, ()))
         return found
 
-    def _format_local_summary(self, raw_plugin: dict, title: str) -> str:
-        bundles_by_fmt = self._bundles_by_format_for_plugin(raw_plugin)
+    def _format_local_summary(self, title: str, raw_names: list[str], details: list[str]) -> str:
+        bundles_by_fmt = self._bundles_by_format_for_plugin(raw_names, details)
         parts: list[str] = []
 
         for fmt in FORMAT_ORDER:
@@ -314,25 +330,49 @@ class PluginInspector:
             parts.append(f"[{fmt}: {ver_display} - {best_arch}]")
 
         if not parts:
-            return f"{title} | not found locally"
-        return f"{title} | local: {' '.join(parts)}"
+            return f"{title} | no local match found"
+        return f"{title}| local: {' '.join(parts)}"
 
     def resolve_project(self, raw_plugins: list[dict], show_local: bool = False) -> list[str]:
-        lines: list[str] = []
-        seen_default: set[str] = set()
-        local_by_title: dict[str, str] = {}
+        grouped: dict[tuple[str, str], dict] = {}
+        order: list[tuple[str, str]] = []
 
         for raw in raw_plugins:
-            title = format_project_title(raw["name"], raw["xml_version"], raw["enabled"])
-            if not show_local:
-                if title not in seen_default:
-                    seen_default.add(title)
-                    lines.append(title)
-                continue
+            key = (raw["name"], raw["xml_version"])
+            if key not in grouped:
+                grouped[key] = {
+                    "name": raw["name"],
+                    "xml_version": raw["xml_version"],
+                    "formats": [],
+                    "any_enabled": False,
+                    "raw_names": [],
+                    "details": [],
+                }
+                order.append(key)
 
-            if title not in local_by_title:
-                local_by_title[title] = self._format_local_summary(raw, title)
-                lines.append(local_by_title[title])
+            entry = grouped[key]
+            if raw["format"] and raw["format"] not in entry["formats"]:
+                entry["formats"].append(raw["format"])
+            if raw["enabled"]:
+                entry["any_enabled"] = True
+            if raw["raw_name"] and raw["raw_name"] not in entry["raw_names"]:
+                entry["raw_names"].append(raw["raw_name"])
+            if raw["detail"] and raw["detail"] not in entry["details"]:
+                entry["details"].append(raw["detail"])
+
+        lines: list[str] = []
+        for key in order:
+            entry = grouped[key]
+            title = format_project_title(
+                entry["name"],
+                entry["xml_version"],
+                entry["formats"],
+                entry["any_enabled"],
+            )
+            if not show_local:
+                lines.append(title)
+            else:
+                lines.append(self._format_local_summary(title, entry["raw_names"], entry["details"]))
 
         return lines
 
@@ -382,7 +422,7 @@ def main() -> None:
 
         note = f" (latest of {count} .als in folder)" if count > 1 else ""
         plugin_word = "plugin" if len(lines) == 1 else "plugins"
-        print(f"Project: {als_path.name}{note} | {live_ver} | {len(lines)} {plugin_word}")
+        print(f"{als_path.name}{note} | {live_ver} | {len(lines)} {plugin_word}")
         for line in lines:
             print(f"  {line}")
         print(flush=True)
