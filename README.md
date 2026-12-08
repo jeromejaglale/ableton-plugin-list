@@ -1,11 +1,11 @@
-# List plugins (VST/AU) in Ableton projects
+# List plugins in Ableton projects
 
-A fast Python script that lists the plugins (VST2, VST3, AU) used in Ableton Live projects, without having to open them in Ableton.
+A fast Python script listing the plugins (VST2, VST3, AU) used in Ableton Live projects.
 
 ## Use cases
 - Rediscover plugins used in old projects.
-- Make a quick inventory of the plugins used in a project to send them to a collaborator.
-- Find out the plugins you need when moving to a new computer.
+- Share the list of your project plugins for a potential collaboration
+- Find the plugins you need when moving to a new computer.
 - Identify Intel-only plugins before moving to an Apple Silicon Mac.
 
 ## Features
