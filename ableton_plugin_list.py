@@ -18,6 +18,11 @@ DEVICE_FORMATS = {
     "Vst3PluginDevice": "VST3",
     "AuPluginDevice": "AU",
 }
+INFO_TAG_FORMATS = {
+    "Vst3PluginInfo": "VST3",
+    "VstPluginInfo": "VST2",
+    "AuPluginInfo": "AU",
+}
 PLUGIN_DIRS_BY_FORMAT: dict[str, tuple[Path, ...]] = {
     "VST3": (
         Path("/Library/Audio/Plug-Ins/VST3"),
@@ -45,6 +50,13 @@ def normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _version_sort_key(ver_str: str) -> tuple[tuple[int, ...], str]:
+    """Build a comparable version key from a version string like '6.0.4.6366 (123)'."""
+    cleaned = re.sub(r"\s*\[[^\]]+\]\s*$", "", ver_str).strip()
+    nums = tuple(int(n) for n in re.findall(r"\d+", cleaned))
+    return (nums, cleaned)
+
+
 def find_xml_value(parent: ET.Element, tags: tuple[str, ...]) -> str:
     for tag in tags:
         for el in parent.iter(tag):
@@ -52,6 +64,25 @@ def find_xml_value(parent: ET.Element, tags: tuple[str, ...]) -> str:
             if val:
                 return val
     return ""
+
+
+def _is_device_enabled(elem: ET.Element) -> bool:
+    """Return False if an Ableton device has an explicit On/IsOn parameter set to false."""
+    for tag in ("On", "IsOn"):
+        on_el = elem.find(f"./{tag}")
+        if on_el is None:
+            continue
+        manual = on_el.find("./Manual")
+        raw_val = (
+            (manual.attrib.get("Value", "") if manual is not None else "")
+            or on_el.attrib.get("Value", "")
+            or (on_el.text or "")
+        ).strip().lower()
+        if raw_val in ("false", "0", "off", "no"):
+            return False
+        if raw_val in ("true", "1", "on", "yes"):
+            return True
+    return True
 
 
 def extract_live_version(root: ET.Element) -> str:
@@ -230,6 +261,22 @@ def scan_plugin_bundles_by_format() -> dict[str, dict[str, list[Path]]]:
     return by_fmt
 
 
+def _infer_format(elem: ET.Element, default_fmt: str) -> str:
+    for tag, fmt in INFO_TAG_FORMATS.items():
+        if elem.find(f".//{tag}") is not None:
+            return fmt
+    return default_fmt
+
+
+def _format_display_name(raw_name: str, vendor: str) -> str:
+    name = raw_name.strip() or "(unknown)"
+    company = vendor.strip()
+    if company and name != "(unknown)":
+        if not name.lower().startswith(company.lower()):
+            return f"{company} {name}"
+    return name
+
+
 def parse_als(als_path: Path) -> tuple[str, list[dict]]:
     raw = als_path.read_bytes()
     try:
@@ -242,23 +289,31 @@ def parse_als(als_path: Path) -> tuple[str, list[dict]]:
     plugins = []
 
     for elem in root.iter():
-        fmt = DEVICE_FORMATS.get(elem.tag)
-        if not fmt:
+        base_fmt = DEVICE_FORMATS.get(elem.tag)
+        if not base_fmt:
             continue
 
+        if not _is_device_enabled(elem):
+            continue
+
+        fmt = _infer_format(elem, base_fmt)
         info = next(
-            (elem.find(f".//{t}") for t in ("VstPluginInfo", "Vst3PluginInfo", "AuPluginInfo", "PluginDesc")
+            (elem.find(f".//{t}") for t in ("Vst3PluginInfo", "VstPluginInfo", "AuPluginInfo", "PluginDesc")
              if elem.find(f".//{t}") is not None),
             elem,
         )
-        name = find_xml_value(info, ("PlugName", "Name")) or find_xml_value(elem, ("UserName",))
+        raw_name = find_xml_value(info, ("PlugName", "Name")) or find_xml_value(elem, ("UserName",))
+        vendor = find_xml_value(info, ("Vendor", "Manufacturer")) or find_xml_value(elem, ("Vendor", "Manufacturer"))
+        name = _format_display_name(raw_name, vendor)
+
         detail_tags = ("Path", "FilePath") if fmt == "VST2" else ("Vendor", "Manufacturer")
         detail = find_xml_value(info, detail_tags)
 
-        if name or detail:
+        if name != "(unknown)" or detail:
             plugins.append({
                 "format": fmt,
-                "name": name or "(unknown)",
+                "name": name,
+                "lookup_name": raw_name.strip() or name,
                 "xml_version": find_xml_value(info, VERSION_TAGS),
                 "detail": detail,
             })
@@ -267,24 +322,10 @@ def parse_als(als_path: Path) -> tuple[str, list[dict]]:
 
 
 def _match_bundles_for_format(fmt_bundles: dict[str, list[Path]], key: str) -> list[Path]:
-    """Find matching bundles within a single format without partial false positives."""
-    if not key:
+    """Find exact normalized matches within a single format."""
+    if not key or key not in fmt_bundles:
         return []
-    if key in fmt_bundles:
-        return list(fmt_bundles[key])
-
-    # Avoid loose substring matches on very short names
-    if len(key) < 4:
-        return []
-
-    matches: list[Path] = []
-    for k, paths in fmt_bundles.items():
-        # Only match if one is a clear prefix/suffix or full token match (e.g. "diva" vs "diva64")
-        if len(k) >= 4 and (k.startswith(key) or key.startswith(k)):
-            for p in paths:
-                if p not in matches:
-                    matches.append(p)
-    return matches
+    return list(fmt_bundles[key])
 
 
 class PluginInspector:
@@ -301,21 +342,38 @@ class PluginInspector:
             self.bundles_by_format = scan_plugin_bundles_by_format()
             self._scanned = True
 
-    def _find_bundles(self, fmt: str, name: str, detail: str) -> list[Path]:
-        # If detail is an explicit path for this format, use it first
+    def _find_bundles_with_format(self, fmt: str, name: str, detail: str) -> tuple[str, list[Path]]:
         if detail:
             dpath = Path(detail)
             if dpath.exists():
                 for candidate in (dpath, *dpath.parents):
                     if candidate.suffix in (".vst3", ".vst", ".component") and candidate.is_dir():
-                        return [candidate]
+                        detected_fmt = (
+                            "VST3" if candidate.suffix == ".vst3"
+                            else "VST2" if candidate.suffix == ".vst"
+                            else "AU" if candidate.suffix == ".component"
+                            else fmt
+                        )
+                        return detected_fmt, [candidate]
                 if dpath.is_file():
-                    return [dpath]
+                    return fmt, [dpath]
 
         self._ensure_bundles()
         key = normalize(name)
+
+        if fmt in ("VST2", "VST3"):
+            vst2_matches = _match_bundles_for_format(self.bundles_by_format.get("VST2", {}), key)
+            vst3_matches = _match_bundles_for_format(self.bundles_by_format.get("VST3", {}), key)
+            if vst2_matches and vst3_matches:
+                return "VST2/VST3", vst2_matches + vst3_matches
+            if vst3_matches:
+                return "VST3", vst3_matches
+            if vst2_matches:
+                return "VST2", vst2_matches
+            return fmt, []
+
         fmt_map = self.bundles_by_format.get(fmt, {})
-        return _match_bundles_for_format(fmt_map, key)
+        return fmt, _match_bundles_for_format(fmt_map, key)
 
     def _get_bundle_version(self, bundle: Path, norm_name: str) -> str:
         if bundle not in self.plist_ver_cache:
@@ -334,32 +392,36 @@ class PluginInspector:
             self.bin_cache[bundle] = read_binary_version(bundle)
         return self.bin_cache[bundle]
 
-    def _format_version_label(self, xml_version: str, local_version: str) -> str:
+    def _format_version_label(self, xml_version: str, local_version: str) -> tuple[str, str, str]:
+        """Return (version_label, source_kind, raw_version)."""
         if xml_version:
-            return f" v{xml_version} [from project]"
+            v_str = xml_version if xml_version.startswith("v") else f"v{xml_version}"
+            return f"{v_str} (project)", "project", xml_version
         if local_version:
             v_str = local_version if local_version.startswith("v") else f"v{local_version}"
-            return f" (current version on computer: {v_str})"
-        return " [version unknown]"
+            return f"{v_str} (local)", "local", local_version
+        return "version unknown", "unknown", ""
 
     def resolve_project(self, raw_plugins: list[dict]) -> list[dict]:
-        unique = []
-        seen = set()
+        unique: list[dict] = []
+        seen: set[tuple] = set()
+        local_index_by_plugin: dict[tuple[str, str], int] = {}
 
         for p in raw_plugins:
-            fmt = p["format"]
             name = p["name"]
-            norm_name = normalize(name)
-            bundles = self._find_bundles(fmt, name, p["detail"])
+            lookup_name = p.get("lookup_name", name)
+            norm_name = normalize(lookup_name)
+            resolved_fmt, bundles = self._find_bundles_with_format(p["format"], lookup_name, p["detail"])
 
             if not bundles:
+                ver_label, source_kind, raw_ver = self._format_version_label(p["xml_version"], "")
                 entry = {
-                    "format": fmt,
+                    "format": resolved_fmt,
                     "name": name,
-                    "version_label": (
-                        f" v{p['xml_version']} [from project]" if p["xml_version"] else " [version unknown]"
-                    ),
-                    "arch_label": " [not found locally]",
+                    "version_label": ver_label,
+                    "arch_label": "not found locally",
+                    "_source": source_kind,
+                    "_raw_ver": raw_ver,
                 }
                 sig = (entry["format"], entry["name"], entry["version_label"], entry["arch_label"])
                 if sig not in seen:
@@ -372,15 +434,30 @@ class PluginInspector:
                 if bundle not in self.arch_cache:
                     self.arch_cache[bundle] = detect_bundle_arch(bundle)
                 arch, _ = self.arch_cache[bundle]
-                version_label = self._format_version_label(p["xml_version"], local_ver)
-                arch_label = f" [{arch}]" if arch else " [arch unknown]"
+                ver_label, source_kind, raw_ver = self._format_version_label(p["xml_version"], local_ver)
+                arch_label = arch if arch else "arch unknown"
 
                 entry = {
-                    "format": fmt,
+                    "format": resolved_fmt,
                     "name": name,
-                    "version_label": version_label,
+                    "version_label": ver_label,
                     "arch_label": arch_label,
+                    "_source": source_kind,
+                    "_raw_ver": raw_ver,
                 }
+
+                if source_kind == "local":
+                    plugin_key = (resolved_fmt, name)
+                    existing_idx = local_index_by_plugin.get(plugin_key)
+                    if existing_idx is not None:
+                        existing = unique[existing_idx]
+                        if _version_sort_key(raw_ver) > _version_sort_key(existing["_raw_ver"]):
+                            unique[existing_idx] = entry
+                        continue
+                    local_index_by_plugin[plugin_key] = len(unique)
+                    unique.append(entry)
+                    continue
+
                 sig = (entry["format"], entry["name"], entry["version_label"], entry["arch_label"])
                 if sig not in seen:
                     seen.add(sig)
@@ -410,6 +487,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="List plugins, versions, and CPU architectures used in Ableton .als files.")
     parser.add_argument("target", type=Path, help="Path to an .als file or a root folder containing Ableton projects")
     parser.add_argument("--include-backups", action="store_true", help="Include Ableton Backup folders when scanning")
+    parser.add_argument("--names-only", action="store_true", help="Display only plugin names")
     args = parser.parse_args()
 
     target = args.target.expanduser().resolve()
@@ -430,12 +508,20 @@ def main() -> None:
             print(f"Warning: Could not read {als_path.name} ({exc})", file=sys.stderr)
             continue
 
+        if args.names_only:
+            display_items = list(dict.fromkeys(p["name"] for p in plugins))
+        else:
+            display_items = [
+                f"{p['name']} | {p['version_label']} | {p['format']} | {p['arch_label']}"
+                for p in plugins
+            ]
+
         note = f" [latest of {count} .als in folder]" if count > 1 else ""
-        count_plugins = len(plugins)
+        count_plugins = len(display_items)
         plugin_word = "plugin" if count_plugins == 1 else "plugins"
-        print(f"Project: {als_path.name} | {live_ver}{note} | {count_plugins} {plugin_word}")
-        for p in plugins:
-            print(f"  [{p['format']}] {p['name']}{p['version_label']}{p['arch_label']}")
+        print(f"{als_path.name} | {live_ver}{note} | {count_plugins} {plugin_word}")
+        for line in display_items:
+            print(f"  {line}")
         print(flush=True)
 
 
