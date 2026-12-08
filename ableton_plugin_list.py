@@ -50,6 +50,13 @@ def normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _fmt_ver(ver: str) -> str:
+    v = ver.strip()
+    if not v:
+        return ""
+    return v if v.lower().startswith("v") else f"v{v}"
+
+
 def _version_sort_key(ver_str: str) -> tuple[tuple[int, ...], str]:
     """Build a comparable version key from a version string like '6.0.4.6366 (123)'."""
     cleaned = re.sub(r"\s*\[[^\]]+\]\s*$", "", ver_str).strip()
@@ -392,38 +399,54 @@ class PluginInspector:
             self.bin_cache[bundle] = read_binary_version(bundle)
         return self.bin_cache[bundle]
 
-    def _format_version_label(self, xml_version: str, local_version: str) -> tuple[str, str, str]:
-        """Return (version_label, source_kind, raw_version)."""
-        if xml_version:
-            v_str = xml_version if xml_version.startswith("v") else f"v{xml_version}"
-            return f"{v_str} (project)", "project", xml_version
-        if local_version:
-            v_str = local_version if local_version.startswith("v") else f"v{local_version}"
-            return f"{v_str} (local)", "local", local_version
-        return "version unknown", "unknown", ""
+    def _build_line(
+        self,
+        name: str,
+        xml_version: str,
+        local_version: str,
+        fmt: str,
+        arch: str,
+        found_locally: bool,
+    ) -> str:
+        if not found_locally:
+            return f"{name} | not found locally"
+
+        proj_ver_fmt = _fmt_ver(xml_version)
+        title = f"{name} {proj_ver_fmt}" if proj_ver_fmt else name
+
+        local_ver_fmt = _fmt_ver(local_version)
+        local_part = f"local: {local_ver_fmt}" if local_ver_fmt else "local: version unknown"
+        arch_part = arch if arch else "arch unknown"
+
+        return f"{title} | {local_part} - {fmt} - {arch_part}"
 
     def resolve_project(self, raw_plugins: list[dict]) -> list[dict]:
         unique: list[dict] = []
         seen: set[tuple] = set()
-        local_index_by_plugin: dict[tuple[str, str], int] = {}
+        index_by_plugin: dict[tuple[str, str, str], int] = {}
 
         for p in raw_plugins:
             name = p["name"]
             lookup_name = p.get("lookup_name", name)
             norm_name = normalize(lookup_name)
             resolved_fmt, bundles = self._find_bundles_with_format(p["format"], lookup_name, p["detail"])
+            proj_ver_fmt = _fmt_ver(p["xml_version"])
 
             if not bundles:
-                ver_label, source_kind, raw_ver = self._format_version_label(p["xml_version"], "")
+                line = self._build_line(
+                    name=name,
+                    xml_version=p["xml_version"],
+                    local_version="",
+                    fmt=resolved_fmt,
+                    arch="",
+                    found_locally=False,
+                )
                 entry = {
-                    "format": resolved_fmt,
                     "name": name,
-                    "version_label": ver_label,
-                    "arch_label": "not found locally",
-                    "_source": source_kind,
-                    "_raw_ver": raw_ver,
+                    "line": line,
+                    "_raw_local_ver": "",
                 }
-                sig = (entry["format"], entry["name"], entry["version_label"], entry["arch_label"])
+                sig = (resolved_fmt, name, proj_ver_fmt, line)
                 if sig not in seen:
                     seen.add(sig)
                     unique.append(entry)
@@ -434,34 +457,30 @@ class PluginInspector:
                 if bundle not in self.arch_cache:
                     self.arch_cache[bundle] = detect_bundle_arch(bundle)
                 arch, _ = self.arch_cache[bundle]
-                ver_label, source_kind, raw_ver = self._format_version_label(p["xml_version"], local_ver)
-                arch_label = arch if arch else "arch unknown"
+                line = self._build_line(
+                    name=name,
+                    xml_version=p["xml_version"],
+                    local_version=local_ver,
+                    fmt=resolved_fmt,
+                    arch=arch,
+                    found_locally=True,
+                )
 
                 entry = {
-                    "format": resolved_fmt,
                     "name": name,
-                    "version_label": ver_label,
-                    "arch_label": arch_label,
-                    "_source": source_kind,
-                    "_raw_ver": raw_ver,
+                    "line": line,
+                    "_raw_local_ver": local_ver,
                 }
-
-                if source_kind == "local":
-                    plugin_key = (resolved_fmt, name)
-                    existing_idx = local_index_by_plugin.get(plugin_key)
-                    if existing_idx is not None:
-                        existing = unique[existing_idx]
-                        if _version_sort_key(raw_ver) > _version_sort_key(existing["_raw_ver"]):
-                            unique[existing_idx] = entry
-                        continue
-                    local_index_by_plugin[plugin_key] = len(unique)
-                    unique.append(entry)
+                plugin_key = (resolved_fmt, name, proj_ver_fmt)
+                existing_idx = index_by_plugin.get(plugin_key)
+                if existing_idx is not None:
+                    existing = unique[existing_idx]
+                    if _version_sort_key(local_ver) > _version_sort_key(existing["_raw_local_ver"]):
+                        unique[existing_idx] = entry
                     continue
 
-                sig = (entry["format"], entry["name"], entry["version_label"], entry["arch_label"])
-                if sig not in seen:
-                    seen.add(sig)
-                    unique.append(entry)
+                index_by_plugin[plugin_key] = len(unique)
+                unique.append(entry)
 
         return unique
 
@@ -511,10 +530,7 @@ def main() -> None:
         if args.names_only:
             display_items = list(dict.fromkeys(p["name"] for p in plugins))
         else:
-            display_items = [
-                f"{p['name']} | {p['version_label']} | {p['format']} | {p['arch_label']}"
-                for p in plugins
-            ]
+            display_items = [p["line"] for p in plugins]
 
         note = f" [latest of {count} .als in folder]" if count > 1 else ""
         count_plugins = len(display_items)
