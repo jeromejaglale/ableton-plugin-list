@@ -244,7 +244,7 @@ def read_plist_version(bundle_path: Path) -> str:
         for component in data.get("AudioComponents", []):
             version = component.get("version")
 
-            if type(version) is int and 0 <= version <= 0xFFFFFFFF:
+            if isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= 0xFFFFFFFF:
                 decoded = (
                     f"{version >> 16}."
                     f"{(version >> 8) & 0xFF}."
@@ -397,7 +397,7 @@ class PluginInspector:
         return lines
 
 
-def find_latest_als_per_folder(root_dir: Path) -> list[tuple[Path, int]]:
+def find_latest_als_per_folder(root_dir: Path) -> list[tuple[str, list[Path]]]:
     by_folder: dict[Path, list[Path]] = {}
     for als in root_dir.rglob("*.als"):
         if als.name.startswith("._"):
@@ -406,10 +406,7 @@ def find_latest_als_per_folder(root_dir: Path) -> list[tuple[Path, int]]:
             continue
         by_folder.setdefault(als.parent, []).append(als)
 
-    return [
-        (max(files, key=lambda p: p.stat().st_mtime), len(files))
-        for _, files in sorted(by_folder.items())
-    ]
+    return [(folder.name, files) for folder, files in sorted(by_folder.items())]
 
 
 def main() -> None:
@@ -426,18 +423,29 @@ def main() -> None:
     if not target.exists():
         sys.exit(f"Path not found: {target}")
 
-    targets = [(target, 1)] if target.is_file() else find_latest_als_per_folder(target)
-    if not targets:
-        print(f"No .als files found under: {target}")
-        return
+    if target.is_file():
+        candidates = [(target, 1)]
+    else:
+        folder_groups = find_latest_als_per_folder(target)
+        if not folder_groups:
+            print(f"No .als files found under: {target}")
+            return
+        candidates = [(folder_name, files) for folder_name, files in folder_groups]
 
     inspector = PluginInspector()
-    for als_path, count in targets:
+    for item_label, payload in candidates:
         try:
+            if isinstance(payload, int):
+                als_path = target
+                count = payload
+            else:
+                als_path = max(payload, key=lambda p: p.stat().st_mtime)
+                count = len(payload)
+
             live_ver, raw_plugins = parse_als(als_path)
             lines = inspector.resolve_project(raw_plugins, show_local=args.show_local)
         except Exception as exc:
-            print(f"Warning: Could not read {als_path.name} ({exc})", file=sys.stderr)
+            print(f"Warning: Could not read {item_label} ({exc})", file=sys.stderr)
             continue
 
         note = f" (latest of {count} .als in folder)" if count > 1 else ""
