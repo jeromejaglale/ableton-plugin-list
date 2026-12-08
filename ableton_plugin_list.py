@@ -351,7 +351,7 @@ class PluginInspector:
 
         if not parts:
             return f"{title} | no local match found"
-        return f"{title}| local: {' '.join(parts)}"
+        return f"{title} | local: {' '.join(parts)}"
 
     def resolve_project(self, raw_plugins: list[dict], show_local: bool = False) -> list[str]:
         grouped: dict[tuple[str, str], dict] = {}
