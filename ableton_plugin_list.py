@@ -423,18 +423,32 @@ class PluginInspector:
 
         return f"{title} | {local_part} - {fmt} - {arch_part}"
 
-    def resolve_project(self, raw_plugins: list[dict]) -> list[dict]:
+    def resolve_project(self, raw_plugins: list[dict], show_local: bool = False) -> list[dict]:
         unique: list[dict] = []
         seen: set[tuple] = set()
         index_by_plugin: dict[tuple[str, str, str], int] = {}
 
         for p in raw_plugins:
             name = p["name"]
+            proj_ver_fmt = _fmt_ver(p["xml_version"])
+            project_label = _format_title(name, p["xml_version"])
+
+            if not show_local:
+                entry = {
+                    "name": name,
+                    "project_label": project_label,
+                    "line": project_label,
+                    "_raw_local_ver": "",
+                }
+                sig = (name, project_label)
+                if sig not in seen:
+                    seen.add(sig)
+                    unique.append(entry)
+                continue
+
             lookup_name = p.get("lookup_name", name)
             norm_name = normalize(lookup_name)
             resolved_fmt, bundles = self._find_bundles_with_format(p["format"], lookup_name, p["detail"])
-            proj_ver_fmt = _fmt_ver(p["xml_version"])
-            project_label = _format_title(name, p["xml_version"])
 
             if not bundles:
                 line = self._build_line(
@@ -513,7 +527,7 @@ def main() -> None:
     parser.add_argument("target", type=Path, help="Path to an .als file or a root folder containing Ableton projects")
     parser.add_argument("--include-backups", action="store_true", help="Include Ableton Backup folders when scanning")
     parser.add_argument("--names-only", action="store_true", help="Display only plugin names")
-    parser.add_argument("--no-local", action="store_true", help="Hide local plugin info (version, format, architecture)")
+    parser.add_argument("--show-local", action="store_true", help="Inspect and display locally installed plugin version, format, and architecture")
     args = parser.parse_args()
 
     target = args.target.expanduser().resolve()
@@ -529,15 +543,13 @@ def main() -> None:
     for als_path, count in targets:
         try:
             live_ver, raw_plugins = parse_als(als_path)
-            plugins = inspector.resolve_project(raw_plugins)
+            plugins = inspector.resolve_project(raw_plugins, show_local=args.show_local)
         except Exception as exc:
             print(f"Warning: Could not read {als_path.name} ({exc})", file=sys.stderr)
             continue
 
         if args.names_only:
             display_items = list(dict.fromkeys(p["name"] for p in plugins))
-        elif args.no_local:
-            display_items = list(dict.fromkeys(p["project_label"] for p in plugins))
         else:
             display_items = [p["line"] for p in plugins]
 
