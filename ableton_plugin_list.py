@@ -532,10 +532,10 @@ def main() -> None:
         else:
             display_items = [p["line"] for p in plugins]
 
-        note = f" [latest of {count} .als in folder]" if count > 1 else ""
+        note = f" (latest of {count} .als in folder)" if count > 1 else ""
         count_plugins = len(display_items)
         plugin_word = "plugin" if count_plugins == 1 else "plugins"
-        print(f"{als_path.name} | {live_ver}{note} | {count_plugins} {plugin_word}")
+        print(f"{als_path.name}{note} | {live_ver} | {count_plugins} {plugin_word}")
         for line in display_items:
             print(f"  {line}")
         print(flush=True)
