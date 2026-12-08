@@ -1,29 +1,31 @@
-# List VST/AU in Ableton projects
+# List plugins (VST/AU) in Ableton projects
 
-## Some use cases
-- rediscover plugins used in old projects.
-- make a quick inventory of the plugins used in a project to send them to a collaborator.
-- find out the plugins you need when moving to a new computer.
-- check Apple Silicon compatibility of the plugins you actually used before upgrading macOS.
+A fast Python script that lists the plugins (VST2, VST3, AU) used in Ableton Live projects, without having to open them in Ableton.
+
+## Use cases
+- Rediscover plugins used in old projects.
+- Make a quick inventory of the plugins used in a project to send them to a collaborator.
+- Find out the plugins you need when moving to a new computer.
+- Identify Intel-only plugins before moving to an Apple Silicon Mac.
 
 ## Features
 - Scan a single project or an entire folder of projects.
 - Supports VST2, VST3 and Audio Units (AU).
-- Displays Ableton version for each project.
-- Detects plugin version when available.
-- Identifies Apple Silicon and Intel plugin architectures.
+- Shows plugin version when available.
+- Read-only: never modifies your projects.
+- Displays Ableton version from each project.
 - Lists plugins even if they are no longer installed.
-- Read only, does not modify your projects at all.
+- Identifies disabled plugins.
+- Can display locally installed plugin versions, formats and architectures.
+
 
 ## Requirements
 - macOS (Intel or Apple Silicon)
 - Python 3.10 or later (installation explained below)
 
-No additional Python packages required.
-
 ## Examples
 
-### Scan a single project file (.als)
+### Scan a single project (.als file)
 
 ```bash
 python3 ableton_plugin_list.py only_with_the_night.als
@@ -31,13 +33,13 @@ python3 ableton_plugin_list.py only_with_the_night.als
 
 Output:
 ```
-Project: only_with_the_night.als | Ableton Live 12.4.16 | 1 plugin
-  [VST2] Crystalline v1.8 [ARM/Intel]
+only_with_the_night.als | Ableton Live 12.4.16 | 2 plugins
+  Pigments [VST3]
+  Crystalline [VST2]
 ```
 
-### Scan a folder containing Ableton project folders
+### Scan a folder of projects
 
-If an Ableton project folder contains multiple .als files, only the most recently modified .als is scanned.
 
 ```bash
 python3 ableton_plugin_list.py my_ableton_projects
@@ -45,28 +47,47 @@ python3 ableton_plugin_list.py my_ableton_projects
 
 Output:
 ```
-Project: Montreal_Vancouver_flight_2022_2.als | Ableton Live 11.0.12 [latest of 2 .als in folder] | 5 plugins
-  [VST2] Pigments v6.0.4.6366 [ARM/Intel]
-  [VST2] Augmented VOICES v2.0.2.6369 [ARM/Intel]
-  [VST2] SEM V2 v2.13.2.5305 [ARM/Intel]
-  [VST2] Augmented STRINGS v2.0.2.6369 [ARM/Intel]
-  [VST2] Piano V3 v3.3.4.6366 [ARM/Intel]
+Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live 11.0.12 | 5 plugins
+  Pigments [VST3]
+  Augmented VOICES [VST3]
+  SEM V2 [VST3]
+  Augmented STRINGS [VST3]
+  Piano V3 [VST3]
 
-Project: 539_granular_experiments.als | Ableton Live 11.0.12 | 3 plugins
-  [VST2] Piano V3 v3.3.4.6366 [ARM/Intel]
-  [VST2] Efx FRAGMENTS v1.3.0.5460 [ARM/Intel]
-  [VST2] Rev PLATE-140 v1.7.0.5460 [ARM/Intel]
-
+Somwhere Else.als | Ableton Live 11.3.22 | 2 plugins
+  Piano V3 [VST3]
+  Augmented MALLETS [VST3]
 ...
 ```
 
-Note: Ableton's Backup folders.
+Note: If a project contains multiple .als, the latest (most recently modified) is used.
+
+
+### Include information about the locally installed plugin:
+```bash
+python3 ableton_plugin_list.py --show-local my_ableton_projects
+```
+
+Output:
+```
+Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live 11.0.12 | 5 plugins
+  Pigments [VST3]| local: [AU: v7.0.1 - ARM/Intel] [VST2: v7.0.1.6772 - ARM/Intel] [VST3: v7.0.1.6772 - ARM/Intel]
+  Augmented VOICES [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
+  SEM V2 [VST3]| local: [AU: v2.13.0 - ARM/Intel] [VST2: v2.13.0.4395 - ARM/Intel] [VST3: v2.13.0.4395 - ARM/Intel]
+  Augmented STRINGS [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
+  Piano V3 [VST3]| local: [AU: v3.3.4 - ARM/Intel] [VST2: v3.3.4.6366 - ARM/Intel] [VST3: v3.3.4.6366 - ARM/Intel]
+
+Somwhere Else.als | Ableton Live 11.3.22 | 2 plugins
+  Piano V3 [VST3]| local: [AU: v3.3.4 - ARM/Intel] [VST2: v3.3.4.6366 - ARM/Intel] [VST3: v3.3.4.6366 - ARM/Intel]
+  Augmented MALLETS [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
+```
+
 
 ## How to use it
 
 ### 1. If needed: install Python 3.10 or later
 
-1. Download the latest Python stable realease from https://www.python.org/downloads/macos/.
+1. Download the latest stable realease from https://www.python.org/downloads/macos/.
 2. Double-click the downloaded .pkg file and follow the instructions.
 
 If you already have Python installed, you can check its version by running the following command in Terminal:
@@ -94,7 +115,7 @@ No command-line experience required.
 
 The list of plugins will appear in Terminal.
 
-### 4. Save the results to a text file (optional)
+### Save the results to a text file (optional)
 
 Before pressing Return in the previous step, add the following to the end of your command:
 
@@ -104,11 +125,16 @@ Before pressing Return in the previous step, add the following to the end of you
 
 The results will also be saved to a file named `plugin_list.txt` on your Desktop. If the file already exists, it will be overwritten.
 
+### Inspect locally installed plugins (optional)
+To also display the versions, formats and architectures of plugins installed on your Mac, add `--show-local` to the end of your command before pressing Return. If using `tee`, it should be before: `--show-local | tee ~/Desktop/plugin_list.txt`
+
+This can be useful when preparing to move to a new Mac, or when collaborating with other people.
+
+ARM means Apple Silicon, Intel means Intel Macs, and ARM/Intel indicates support for both architectures.
 
 ## :warning: Limitations
-- If the plugin version is not found in the project file, the script will try to retrieve it from the plugin installed on your Mac. So the plugin version number can be different from the one actually used in the project.
-- Architecture information (Intel, ARM) comes from the plugin installed on your Mac, not from the Ableton project itself.
-
+- Local plugin detection is based on bundle names and may not recognize every installed plugin.
+- Local plugin versions and architectures describe the currently installed plugins, not necessarily those originally used in the project.
 
 
 ## License
