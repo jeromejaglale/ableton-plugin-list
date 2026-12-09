@@ -1,52 +1,38 @@
 # List plugins in Ableton projects
 
-A fast Python script listing the plugins (VST2, VST3, AU) used in Ableton Live projects.
-
-## Use cases
-- Rediscover plugins used in old projects.
-- Share the list of your project plugins for a potential collaboration
-- Find the plugins you need when moving to a new computer.
-- Identify Intel-only plugins before moving to an Apple Silicon Mac.
-
-## Features
-- Scan a single project or an entire folder of projects.
-- Supports VST2, VST3 and Audio Units (AU).
-- Shows plugin version when available.
-- Read-only: never modifies your projects.
-- Displays Ableton version from each project.
-- Lists plugins even if they are no longer installed.
-- Identifies disabled plugins.
-- Can display locally installed plugin versions, formats and architectures.
-
+Python script listing the plugins (VST2, VST3, AU) used in Ableton Live projects.
 
 ## Requirements
-- macOS (Intel or Apple Silicon)
-- Python 3.10 or later (installation explained below)
+- macOS
+- Python 3.10 or later (installation below, if needed)
 
 ## Examples
 
-### Scan a single project (.als file)
+### Listing plugins in one project
 
-```bash
-python3 ableton_plugin_list.py only_with_the_night.als
-```
+Pass the `.als` path:
 
-Output:
-```
-only_with_the_night.als | Ableton Live 12.4.16 | 2 plugins
+```console
+$ python3 ableton_plugin_list.py /Volumes/my_ssd/my_ableton_projects/Montreal_Vancouver_flight_2022.als
+Montreal_Vancouver_flight_2022.als | Ableton Live 11.0.12 | 5 plugins
   Pigments [VST3]
-  Crystalline [VST2]
+  Augmented VOICES [VST3]
+  SEM V2 [VST3]
+  Augmented STRINGS [VST3]
+  Piano V3 [VST3]
 ```
 
-### Scan a folder of projects
+### Listing plugins for a folder of projects
 
+Pass the folder path:
 
-```bash
-python3 ableton_plugin_list.py my_ableton_projects
-```
+```console
+$ python3 ableton_plugin_list.py /Volumes/my_ssd/my_ableton_projects
+After_conference_groove.als | Ableton Live 11.0.12 | 3 plugins
+  Prophet-5 V v1 [VST2]
+  Spaced Out [VST3]
+  TAIP [VST3] [disabled]
 
-Output:
-```
 Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live 11.0.12 | 5 plugins
   Pigments [VST3]
   Augmented VOICES [VST3]
@@ -57,54 +43,69 @@ Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live
 Somwhere Else.als | Ableton Live 11.3.22 | 2 plugins
   Piano V3 [VST3]
   Augmented MALLETS [VST3]
+
+compressors_experiments.als | Ableton Live 11.0.12 | 3 plugins
+  Comp FET-76 [VST3] [disabled]
+  Comp VCA-65 [VST3] [disabled]
+  Comp TUBE-STA [VST3] [disabled]
 ...
 ```
 
-Note: If a project contains multiple .als, the latest (most recently modified) is used.
+Notes:
+- If a project contains multiple .als files, only the most recently modified is scanned.
+- the script is read-only: your projects are not changed in any way
 
+### Also show the locally installed plugins
+For each plugin found in the project file -> shows the version(s) installed on the computer, if any.
 
-### Include information about the locally installed plugin:
-```bash
-python3 ableton_plugin_list.py --show-local my_ableton_projects
+Use the `--show-local` option:
+
+```console
+$ python3 ableton_plugin_list.py --show-local /Volumes/my_ssd/my_ableton_projects/Montreal_Vancouver_flight_2022.als
+Montreal_Vancouver_flight_2022.als | Ableton Live 11.0.12 | 5 plugins
+  Pigments [VST3] | local: [AU: v7.0.1 - ARM/Intel] [VST2: v7.0.1.6772 - ARM/Intel] [VST3: v7.0.1.6772 - ARM/Intel]
+  Augmented VOICES [VST3] | local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
+  SEM V2 [VST3] | local: [AU: v2.13.0 - ARM/Intel] [VST2: v2.13.0.4395 - ARM/Intel] [VST3: v2.13.0.4395 - ARM/Intel]
+  Augmented STRINGS [VST3] | local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
+  Piano V3 [VST3] | local: [AU: v3.3.4 - ARM/Intel] [VST2: v3.3.4.6366 - ARM/Intel] [VST3: v3.3.4.6366 - ARM/Intel]
 ```
 
-Output:
-```
-Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live 11.0.12 | 5 plugins
-  Pigments [VST3]| local: [AU: v7.0.1 - ARM/Intel] [VST2: v7.0.1.6772 - ARM/Intel] [VST3: v7.0.1.6772 - ARM/Intel]
-  Augmented VOICES [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
-  SEM V2 [VST3]| local: [AU: v2.13.0 - ARM/Intel] [VST2: v2.13.0.4395 - ARM/Intel] [VST3: v2.13.0.4395 - ARM/Intel]
-  Augmented STRINGS [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
-  Piano V3 [VST3]| local: [AU: v3.3.4 - ARM/Intel] [VST2: v3.3.4.6366 - ARM/Intel] [VST3: v3.3.4.6366 - ARM/Intel]
-
-Somwhere Else.als | Ableton Live 11.3.22 | 2 plugins
-  Piano V3 [VST3]| local: [AU: v3.3.4 - ARM/Intel] [VST2: v3.3.4.6366 - ARM/Intel] [VST3: v3.3.4.6366 - ARM/Intel]
-  Augmented MALLETS [VST3]| local: [AU: v2.0.2 - ARM/Intel] [VST2: v2.0.2.6369 - ARM/Intel] [VST3: v2.0.2.6369 - ARM/Intel]
-```
+`--show-local` also works when scanning a folder of projects.
 
 
-## How to use it
+## Use cases
+- Rediscover plugins used in old projects.
+- Share the list of plugins used in your project with a potential collaborator.
+- Someone sent you a project: quickly check which plugins are used, and see which versions you have on your computer (using `--show-local`)
+- Find the plugins you actually use when moving to a new computer.
+- Identify Intel-only plugins before moving to an Apple Silicon Mac.
+
+
+## How to use the script
 
 ### 1. If needed: install Python 3.10 or later
 
-1. Download the latest stable realease from https://www.python.org/downloads/macos/.
-2. Double-click the downloaded .pkg file and follow the instructions.
-
 If you already have Python installed, you can check its version by running the following command in Terminal:
 
-```bash
+```console
 python3 --version
 ```
 
+To install Python:
+
+1. Download the latest "Stable Release" from https://www.python.org/downloads/macos/.
+2. Double-click the downloaded .pkg file and follow the instructions.
+
+
 ### 2. Download the script
 
-1. Click the green **Code** button at the top of this GitHub page.
+1. Click the green **Code** button at the top of the [GitHub page](https://github.com/jeromejaglale/ableton-plugin-list).
 2. Select **Download ZIP**.
 3. Unzip the downloaded file.
 
 ### 3. Run the script
 
-No command-line experience required.
+If you don't have experience with the command line:
 
 1. Open Terminal (press Command + Space, type "Terminal", and press Return).
 2. Type `python3` followed by a space.
@@ -119,24 +120,11 @@ The list of plugins will appear in Terminal.
 
 Before pressing Return in the previous step, add the following to the end of your command:
 
-```bash
+```console
  | tee ~/Desktop/plugin_list.txt
 ```
 
 The results will also be saved to a file named `plugin_list.txt` on your Desktop. If the file already exists, it will be overwritten.
 
-### Inspect locally installed plugins (optional)
-To also display the versions, formats and architectures of plugins installed on your Mac, add `--show-local` to the end of your command before pressing Return. If using `tee`, it should be before: `--show-local | tee ~/Desktop/plugin_list.txt`
-
-This can be useful when preparing to move to a new Mac, or when collaborating with other people.
-
-ARM means Apple Silicon, Intel means Intel Macs, and ARM/Intel indicates support for both architectures.
-
-## :warning: Limitations
-- Local plugin detection is based on bundle names and may not recognize every installed plugin.
-- Local plugin versions and architectures describe the currently installed plugins, not necessarily those originally used in the project.
-
-
-## License
-
-MIT
+## Limitations
+- Local plugin detection may not discover some installed plugin (the script name matching, which is not 100% reliable).
