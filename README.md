@@ -127,4 +127,4 @@ Before pressing Return in the previous step, add the following to the end of you
 The results will also be saved to a file named `plugin_list.txt` on your Desktop. If the file already exists, it will be overwritten.
 
 ## Limitations
-- Local plugin detection may not discover some installed plugin (the script name matching, which is not 100% reliable).
+- Local plugin detection may not discover some installed plugins (the script uses name matching, which is not totally reliable).
