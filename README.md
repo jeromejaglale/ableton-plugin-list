@@ -40,7 +40,7 @@ Montreal_Vancouver_flight_2022_2.als (latest of 2 .als in folder) | Ableton Live
   Augmented STRINGS [VST3]
   Piano V3 [VST3]
 
-Somwhere Else.als | Ableton Live 11.3.22 | 2 plugins
+Somewhere Else.als | Ableton Live 11.3.22 | 2 plugins
   Piano V3 [VST3]
   Augmented MALLETS [VST3]
 
@@ -53,7 +53,7 @@ compressors_experiments.als | Ableton Live 11.0.12 | 3 plugins
 
 Notes:
 - If a project contains multiple .als files, only the most recently modified is scanned.
-- the script is read-only: your projects are not changed in any way
+- The script is read-only: your projects are not changed in any way
 
 ### Also show the locally installed plugins
 For each plugin found in the project file -> shows the version(s) installed on the computer, if any.
@@ -93,7 +93,7 @@ python3 --version
 
 To install Python:
 
-1. Download the latest "Stable Release" from https://www.python.org/downloads/macos/.
+1. Download the latest "Stable Release" from the [Python macOS downloads](https://www.python.org/downloads/macos/).
 2. Double-click the downloaded .pkg file and follow the instructions.
 
 
