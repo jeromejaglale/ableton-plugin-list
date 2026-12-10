@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import plistlib
@@ -12,6 +13,7 @@ import struct
 
 BUNDLE_SUFFIX_FORMATS = {".component": "AU", ".vst": "VST2", ".vst3": "VST3"}
 FORMAT_ORDER = ("AU", "VST2", "VST3")
+GENERIC_PLUGIN_DIR_NAMES = {"components", "vst", "vst3", "plug-ins", "audio"}
 
 PLUGIN_DIRS_BY_FORMAT: dict[str, tuple[Path, ...]] = {
     "AU": (Path("/Library/Audio/Plug-Ins/Components"), Path.home() / "Library/Audio/Plug-Ins/Components"),
@@ -159,20 +161,53 @@ def extract_plist_version(bundle_path: Path, data: dict) -> str:
     return short_v or build_v
 
 
-def extract_bundle_display_name(bundle_path: Path, data: dict) -> str:
-    if bundle_path.suffix == ".component":
+def _split_au_component_name(data: dict) -> tuple[str, str]:
+    if data.get("CFBundlePackageType") == "BNDL" or "AudioComponents" in data:
         for component in data.get("AudioComponents", []):
             if isinstance(component, dict):
                 comp_name = str(component.get("name", "")).strip()
+                if ":" in comp_name:
+                    vendor_part, plugin_part = comp_name.split(":", 1)
+                    return vendor_part.strip(), plugin_part.strip()
                 if comp_name:
-                    # AU component names often look like "Vendor: Plugin Name".
-                    return comp_name.split(":", 1)[-1].strip() or comp_name
+                    return "", comp_name
+    return "", ""
+
+
+def extract_bundle_display_name(bundle_path: Path, data: dict) -> str:
+    if bundle_path.suffix == ".component":
+        _, plugin_part = _split_au_component_name(data)
+        if plugin_part:
+            return plugin_part
 
     for key in ("CFBundleName", "CFBundleDisplayName"):
         val = str(data.get(key, "")).strip()
         if val:
             return val
     return bundle_path.stem
+
+
+def extract_bundle_vendor(bundle_path: Path, data: dict) -> str:
+    if bundle_path.suffix == ".component":
+        vendor_part, _ = _split_au_component_name(data)
+        if vendor_part:
+            return vendor_part
+
+    # Check if the bundle sits inside a vendor subfolder under a standard Plug-Ins directory.
+    parent = bundle_path.parent
+    if parent.name and parent.name.lower() not in GENERIC_PLUGIN_DIR_NAMES:
+        grandparent = parent.parent
+        if grandparent.name.lower() in GENERIC_PLUGIN_DIR_NAMES:
+            return parent.name.strip()
+
+    bundle_id = str(data.get("CFBundleIdentifier", "")).strip()
+    parts = [p for p in bundle_id.split(".") if p]
+    if len(parts) >= 3 and parts[0].lower() in ("com", "org", "net", "io", "co"):
+        candidate = parts[1].strip()
+        if candidate and candidate.lower() not in ("apple", "audio", "music"):
+            return candidate.capitalize() if candidate.islower() else candidate
+
+    return "Unknown Vendor"
 
 
 def scan_installed_bundles() -> dict[str, dict[str, list[Path]]]:
@@ -203,6 +238,7 @@ class InstalledPluginLister:
         self.plist_cache: dict[Path, dict] = {}
         self.ver_cache: dict[Path, str] = {}
         self.arch_cache: dict[Path, str] = {}
+        self.vendor_cache: dict[Path, str] = {}
 
     def _get_plist(self, bundle: Path) -> dict:
         if bundle not in self.plist_cache:
@@ -219,7 +255,12 @@ class InstalledPluginLister:
             self.arch_cache[bundle] = detect_bundle_arch(bundle, plist_data=self._get_plist(bundle))
         return self.arch_cache[bundle]
 
-    def list_plugins(self) -> list[str]:
+    def _get_vendor(self, bundle: Path) -> str:
+        if bundle not in self.vendor_cache:
+            self.vendor_cache[bundle] = extract_bundle_vendor(bundle, self._get_plist(bundle))
+        return self.vendor_cache[bundle]
+
+    def _collect_entries(self) -> list[dict]:
         by_fmt = scan_installed_bundles()
         grouped: dict[str, dict] = {}
 
@@ -228,10 +269,16 @@ class InstalledPluginLister:
                 best_ver = ""
                 best_arch = "arch unknown"
                 display_name = ""
+                vendor_name = "Unknown Vendor"
 
                 for bundle in bundles:
+                    plist = self._get_plist(bundle)
                     if not display_name:
-                        display_name = extract_bundle_display_name(bundle, self._get_plist(bundle))
+                        display_name = extract_bundle_display_name(bundle, plist)
+                    candidate_vendor = self._get_vendor(bundle)
+                    if candidate_vendor != "Unknown Vendor":
+                        vendor_name = candidate_vendor
+
                     ver = self._get_version(bundle)
                     arch = self._get_arch(bundle)
                     if not best_ver or version_sort_key(ver) > version_sort_key(best_ver):
@@ -239,26 +286,70 @@ class InstalledPluginLister:
                         best_arch = arch
 
                 ver_display = format_version(best_ver) if best_ver else "version unknown"
-                entry = grouped.setdefault(norm_key, {"name": display_name or norm_key, "parts": []})
+                entry = grouped.setdefault(
+                    norm_key,
+                    {
+                        "name": display_name or norm_key,
+                        "vendor": vendor_name,
+                        "parts": [],
+                    },
+                )
                 if display_name and len(display_name) > len(entry["name"]):
                     entry["name"] = display_name
+                if vendor_name != "Unknown Vendor":
+                    entry["vendor"] = vendor_name
                 entry["parts"].append(f"[{fmt}: {ver_display} - {best_arch}]")
 
-        sorted_entries = sorted(grouped.values(), key=lambda item: item["name"].lower())
-        if not sorted_entries:
+        return sorted(grouped.values(), key=lambda item: item["name"].lower())
+
+    def list_plugins(self, by_vendor: bool = False) -> list[str]:
+        entries = self._collect_entries()
+        if not entries:
             return []
 
-        name_col_width = max(len(item["name"]) for item in sorted_entries) + 1
-        return [
-            f"{item['name']:<{name_col_width}} {' '.join(item['parts'])}"
-            for item in sorted_entries
-        ]
+        if not by_vendor:
+            name_col_width = max(len(item["name"]) for item in entries) + 1
+            return [
+                f"{item['name']:<{name_col_width}} {' '.join(item['parts'])}"
+                for item in entries
+            ]
+
+        by_vendor_map: dict[str, list[dict]] = {}
+        for item in entries:
+            by_vendor_map.setdefault(item["vendor"], []).append(item)
+
+        sorted_vendors = sorted(
+            by_vendor_map.keys(),
+            key=lambda v: (v == "Unknown Vendor", v.lower()),
+        )
+
+        lines: list[str] = []
+        for vendor in sorted_vendors:
+            vendor_items = sorted(by_vendor_map[vendor], key=lambda item: item["name"].lower())
+            name_col_width = max(len(item["name"]) for item in vendor_items) + 1
+            lines.append(vendor)
+            for item in vendor_items:
+                lines.append(f"  {item['name']:<{name_col_width}} {' '.join(item['parts'])}")
+            lines.append("")
+
+        if lines and lines[-1] == "":
+            lines.pop()
+        return lines
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="List all AU, VST2, and VST3 plugins installed on macOS with versions and architectures."
+    )
+    parser.add_argument(
+        "--by-vendor",
+        action="store_true",
+        help="Group plugins by vendor name (like Ableton's browser)",
+    )
+    args = parser.parse_args()
+
     lister = InstalledPluginLister()
-    lines = lister.list_plugins()
-    for line in lines:
+    for line in lister.list_plugins(by_vendor=args.by_vendor):
         print(line)
 
 
