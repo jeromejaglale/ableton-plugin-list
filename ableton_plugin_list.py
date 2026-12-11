@@ -2,10 +2,10 @@
 """List third-party plugins used in Ableton Live (.als) projects.
 
 By default, the script reads only the .als project files and prints each plugin's
-name, saved version (if present), format(s), and enabled state.
-
-Passing --show-local also scans macOS plugin folders to report the latest installed
-version and CPU architecture (ARM, Intel, or ARM/Intel) per format.
+name, saved version (if present), format(s), instance count (when > 1), and
+enabled state. Passing --show-local also scans macOS plugin folders to report
+the latest installed version and CPU architecture (ARM, Intel, or ARM/Intel)
+per format.
 """
 
 from __future__ import annotations
@@ -85,6 +85,7 @@ def format_project_plugin_title(
     xml_version: str,
     formats: list[str],
     any_enabled: bool,
+    instance_count: int = 1,
 ) -> str:
     """Build the project-level label for a plugin entry."""
     ver = format_version_tag(xml_version)
@@ -92,6 +93,8 @@ def format_project_plugin_title(
     fmt_tag = format_formats_tag(formats)
     if fmt_tag:
         title = f"{title} {fmt_tag}"
+    if instance_count > 1:
+        title = f"{title} ({instance_count})"
     return title if any_enabled else f"{title} [disabled]"
 
 
@@ -474,12 +477,14 @@ class PluginInspector:
                     "xml_version": raw["xml_version"],
                     "formats": [],
                     "any_enabled": False,
+                    "instance_count": 0,
                     "raw_names": [],
                     "details": [],
                 }
                 ordered_keys.append(key)
 
             entry = grouped[key]
+            entry["instance_count"] += 1
             if raw["format"] and raw["format"] not in entry["formats"]:
                 entry["formats"].append(raw["format"])
             if raw["enabled"]:
@@ -500,6 +505,7 @@ class PluginInspector:
                 entry["xml_version"],
                 entry["formats"],
                 entry["any_enabled"],
+                entry["instance_count"],
             )
             if show_local:
                 plugin_lines.append(self._format_with_local_info(title, entry["raw_names"], entry["details"]))
