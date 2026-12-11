@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""List third-party plugins used in Ableton Live (.als) projects.
+"""List third-party plugins (and optionally native Ableton devices) in .als projects.
 
-By default, the script reads only the .als project files and prints each plugin's
-name, saved version (if present), format(s), instance count (when > 1), and
-enabled state. Passing --show-local also scans macOS plugin folders to report
+By default, the script reads only the .als project files and prints each
+plugin's name, saved version (if present), format(s), instance count (when > 1),
+and enabled state. Passing --show-local also scans macOS plugin folders to report
 the latest installed version and CPU architecture (ARM, Intel, or ARM/Intel)
-per format.
+per format. Passing --show-devices appends native Ableton devices after a blank
+line.
 """
 
 from __future__ import annotations
@@ -28,6 +29,76 @@ DEVICE_FORMATS = {"PluginDevice": "VST2", "Vst3PluginDevice": "VST3", "AuPluginD
 INFO_TAG_FORMATS = {"Vst3PluginInfo": "VST3", "VstPluginInfo": "VST2", "AuPluginInfo": "AU"}
 BUNDLE_SUFFIX_FORMATS = {".vst3": "VST3", ".vst": "VST2", ".component": "AU"}
 FORMAT_ORDER = ("AU", "VST2", "VST3")
+
+# Friendly display names for common Ableton Live XML device tags.
+NATIVE_DEVICE_LABELS = {
+    "AlignDelay": "Align Delay",
+    "Amp": "Amp",
+    "Arpeggiator": "Arpeggiator",
+    "AutoFilter": "Auto Filter",
+    "AutoPan": "Auto Pan",
+    "AutoShift": "Auto Shift",
+    "BeatRepeat": "Beat Repeat",
+    "BussCompressor": "Glue Compressor",
+    "Cabinet": "Cabinet",
+    "ChannelEq": "Channel EQ",
+    "Chord": "Chord",
+    "Chorus": "Chorus",
+    "Chorus2": "Chorus-Ensemble",
+    "Collision": "Collision",
+    "Compressor": "Compressor",
+    "Compressor2": "Compressor",
+    "Corpus": "Corpus",
+    "Delay": "Delay",
+    "DrumBuss": "Drum Buss",
+    "DrumGroupDevice": "Drum Rack",
+    "DynamicTube": "Dynamic Tube",
+    "Echo": "Echo",
+    "Eq3": "EQ Three",
+    "Eq8": "EQ Eight",
+    "FilterDelay": "Filter Delay",
+    "Flanger": "Flanger",
+    "FrequencyShifter": "Frequency Shifter",
+    "Gate": "Gate",
+    "GlueCompressor": "Glue Compressor",
+    "GrainDelay": "Grain Delay",
+    "GroupTrackDevice": "Audio Effect Rack",
+    "HybridReverb": "Hybrid Reverb",
+    "Impulse": "Impulse",
+    "InstrumentGroupDevice": "Instrument Rack",
+    "Limiter": "Limiter",
+    "Looper": "Looper",
+    "MidiEffectGroupDevice": "MIDI Effect Rack",
+    "MultibandDynamics": "Multiband Dynamics",
+    "NoteLength": "Note Length",
+    "Operator": "Operator",
+    "Overdrive": "Overdrive",
+    "Pedal": "Pedal",
+    "Phaser": "Phaser",
+    "PhaserNew": "Phaser-Flanger",
+    "Pitch": "Pitch",
+    "Random": "Random",
+    "Redux": "Redux",
+    "Resonator": "Resonators",
+    "Reverb": "Reverb",
+    "Roar": "Roar",
+    "Rumble": "Rumble",
+    "Saturator": "Saturator",
+    "Scale": "Scale",
+    "Shifter": "Shifter",
+    "Simpler": "Simpler",
+    "Skewer": "Skewer",
+    "Slice": "Slice",
+    "SpectralBlur": "Spectral Blur",
+    "SpectralResonator": "Spectral Resonator",
+    "Spectrum": "Spectrum",
+    "Tension": "Tension",
+    "Tuner": "Tuner",
+    "Utility": "Utility",
+    "VectorFilter": "Auto Filter",
+    "Vocoder": "Vocoder",
+    "Wavetable": "Wavetable",
+}
 
 # Standard macOS plugin locations (system-wide and per-user).
 PLUGIN_DIRS_BY_FORMAT: dict[str, tuple[Path, ...]] = {
@@ -96,6 +167,21 @@ def format_project_plugin_title(
     if instance_count > 1:
         title = f"{title} ({instance_count})"
     return title if any_enabled else f"{title} [disabled]"
+
+
+def humanize_native_device_tag(tag_name: str) -> str:
+    """Turn an Ableton XML device tag (e.g. 'Compressor2') into its default name."""
+    if tag_name in NATIVE_DEVICE_LABELS:
+        return NATIVE_DEVICE_LABELS[tag_name]
+    without_device_suffix = re.sub(r"Device$", "", tag_name)
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", without_device_suffix)
+    return spaced.strip() or tag_name
+
+
+def format_native_device_line(name: str, any_enabled: bool, instance_count: int) -> str:
+    """Format a single native Ableton device entry."""
+    label = f"{name} ({instance_count})" if instance_count > 1 else name
+    return label if any_enabled else f"{label} [disabled]"
 
 
 # ---------------------------------------------------------------------------
@@ -194,17 +280,98 @@ def extract_plugin_from_device(device_elem: ET.Element, base_format: str) -> dic
     }
 
 
-def parse_als_project(als_path: Path) -> tuple[str, list[dict]]:
-    """Return (ableton_live_version, plugin_entries) for a single .als file."""
+def _looks_like_native_device(elem: ET.Element) -> bool:
+    """Heuristic check for built-in Ableton device XML elements."""
+    if elem.tag in DEVICE_FORMATS:
+        return False
+    if not elem.tag.endswith("Device") and elem.tag not in NATIVE_DEVICE_LABELS:
+        return False
+    # Real devices in Ableton XML typically expose an On/IsOn toggle or parameter block.
+    has_toggle = elem.find("./On") is not None or elem.find("./IsOn") is not None
+    has_params = elem.find("./Parameters") is not None or elem.find("./BranchPresets") is not None
+    return has_toggle or has_params or elem.tag in NATIVE_DEVICE_LABELS
+
+
+def extract_native_device(elem: ET.Element) -> dict | None:
+    """Extract a normalized entry for a built-in Ableton device using its default name."""
+    if not _looks_like_native_device(elem):
+        return None
+
+    return {
+        "name": humanize_native_device_tag(elem.tag),
+        "enabled": is_device_enabled(elem),
+    }
+
+
+def format_native_device_lines(raw_devices: list[dict]) -> list[str]:
+    """Deduplicate native devices by name, counting instances and tracking enabled state."""
+    grouped: dict[str, dict] = {}
+    ordered_names: list[str] = []
+
+    for dev in raw_devices:
+        name = dev["name"]
+        if name not in grouped:
+            grouped[name] = {
+                "name": name,
+                "any_enabled": False,
+                "instance_count": 0,
+            }
+            ordered_names.append(name)
+
+        entry = grouped[name]
+        entry["instance_count"] += 1
+        if dev["enabled"]:
+            entry["any_enabled"] = True
+
+    return [
+        format_native_device_line(
+            entry["name"],
+            entry["any_enabled"],
+            entry["instance_count"],
+        )
+        for name in ordered_names
+        for entry in (grouped[name],)
+    ]
+
+
+def _collect_elements_skipping_drum_racks(root: ET.Element) -> list[ET.Element]:
+    """Yield XML elements in document order without descending inside DrumGroupDevice racks."""
+    collected: list[ET.Element] = []
+    stack: list[ET.Element] = [root]
+
+    while stack:
+        elem = stack.pop()
+        collected.append(elem)
+        if elem.tag == "DrumGroupDevice":
+            # Do not inspect child pad chains or devices nested inside a Drum Rack.
+            continue
+        children = list(elem)
+        stack.extend(reversed(children))
+
+    return collected
+
+
+def parse_als_project(als_path: Path) -> tuple[str, list[dict], list[dict]]:
+    """Return (ableton_live_version, plugin_entries, native_device_entries) for one .als file."""
     root = load_als_xml_root(als_path)
     live_version = extract_live_version(root)
-    plugins = [
-        plugin
-        for elem in root.iter()
-        if (base_fmt := DEVICE_FORMATS.get(elem.tag))
-        and (plugin := extract_plugin_from_device(elem, base_fmt)) is not None
-    ]
-    return live_version, plugins
+
+    plugins: list[dict] = []
+    native_devices: list[dict] = []
+
+    for elem in _collect_elements_skipping_drum_racks(root):
+        base_fmt = DEVICE_FORMATS.get(elem.tag)
+        if base_fmt is not None:
+            plugin = extract_plugin_from_device(elem, base_fmt)
+            if plugin is not None:
+                plugins.append(plugin)
+            continue
+
+        native = extract_native_device(elem)
+        if native is not None:
+            native_devices.append(native)
+
+    return live_version, plugins, native_devices
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +694,11 @@ def parse_cli_args() -> argparse.Namespace:
         action="store_true",
         help="Inspect and display locally installed plugin version, format, and architecture",
     )
+    parser.add_argument(
+        "--show-devices",
+        action="store_true",
+        help="Also list native Ableton devices used in each project after a blank line",
+    )
     return parser.parse_args()
 
 
@@ -567,13 +739,24 @@ def select_als_for_candidate(
     return pick_most_recent_file(folder_files), len(folder_files)
 
 
-def _print_project_report(als_path: Path, count: int, live_ver: str, plugin_lines: list[str]) -> None:
-    """Print the project summary header and indented plugin lines."""
+def _print_project_report(
+    als_path: Path,
+    count: int,
+    live_ver: str,
+    plugin_lines: list[str],
+    device_lines: list[str],
+    show_devices: bool,
+) -> None:
+    """Print the project summary header, indented plugin lines, and optional native devices."""
     latest_note = f" (latest of {count} .als in folder)" if count > 1 else ""
     noun = "plugin" if len(plugin_lines) == 1 else "plugins"
     print(f"{als_path.name}{latest_note} | {live_ver} | {len(plugin_lines)} {noun}")
     for line in plugin_lines:
         print(f"  {line}")
+    if show_devices and device_lines:
+        print()
+        for line in device_lines:
+            print(f"  {line}")
     print(flush=True)
 
 
@@ -583,17 +766,19 @@ def inspect_and_print_candidate(
     single_file: Path | None,
     folder_files: list[Path] | None,
     show_local: bool,
+    show_devices: bool,
 ) -> None:
     """Inspect one project candidate and print its report, warning on unreadable files."""
     try:
         als_path, count = select_als_for_candidate(single_file, folder_files)
-        live_ver, raw_plugins = parse_als_project(als_path)
+        live_ver, raw_plugins, raw_devices = parse_als_project(als_path)
         plugin_lines = inspector.format_plugin_lines(raw_plugins, show_local=show_local)
+        device_lines = format_native_device_lines(raw_devices) if show_devices else []
     except Exception as exc:
         print(f"Warning: Could not read {label} ({exc})", file=sys.stderr)
         return
 
-    _print_project_report(als_path, count, live_ver, plugin_lines)
+    _print_project_report(als_path, count, live_ver, plugin_lines, device_lines, show_devices)
 
 
 def main() -> None:
@@ -615,6 +800,7 @@ def main() -> None:
             single_file=single_file,
             folder_files=folder_files,
             show_local=args.show_local,
+            show_devices=args.show_devices,
         )
 
 
