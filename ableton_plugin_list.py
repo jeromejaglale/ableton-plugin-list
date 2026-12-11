@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""List plugins used in Ableton Live (.als) projects, with optional local bundle inspection."""
+"""List third-party plugins used in Ableton Live (.als) projects.
+
+By default, the script reads only the .als project files and prints each plugin's
+name, saved version (if present), format(s), and enabled state. Passing
+--show-local also scans macOS plugin folders to report the latest installed
+version and CPU architecture (ARM, Intel, or ARM/Intel) per format.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 
+# XML tag names used by Ableton Live across versions to store plugin metadata.
 VERSION_TAGS = ("Version", "PluginVersion", "Revision", "SubVersion", "Build", "ProductVersion")
 INFO_TAGS = ("Vst3PluginInfo", "VstPluginInfo", "AuPluginInfo", "PluginDesc")
 DEVICE_FORMATS = {"PluginDevice": "VST2", "Vst3PluginDevice": "VST3", "AuPluginDevice": "AU"}
@@ -21,76 +28,42 @@ INFO_TAG_FORMATS = {"Vst3PluginInfo": "VST3", "VstPluginInfo": "VST2", "AuPlugin
 BUNDLE_SUFFIX_FORMATS = {".vst3": "VST3", ".vst": "VST2", ".component": "AU"}
 FORMAT_ORDER = ("AU", "VST2", "VST3")
 
+# Standard macOS plugin locations (system-wide and per-user).
 PLUGIN_DIRS_BY_FORMAT: dict[str, tuple[Path, ...]] = {
     "VST3": (Path("/Library/Audio/Plug-Ins/VST3"), Path.home() / "Library/Audio/Plug-Ins/VST3"),
     "VST2": (Path("/Library/Audio/Plug-Ins/VST"), Path.home() / "Library/Audio/Plug-Ins/VST"),
     "AU": (Path("/Library/Audio/Plug-Ins/Components"), Path.home() / "Library/Audio/Plug-Ins/Components"),
 }
+
+# Mach-O CPU type constants for 64-bit Intel and Apple Silicon binaries.
 CPU_TYPE_NAMES = {0x01000007: "x86_64", 0x0100000C: "arm64"}
 
 
-def normalize(text: str) -> str:
+# ---------------------------------------------------------------------------
+# Text & version formatting helpers
+# ---------------------------------------------------------------------------
+
+def normalize_name(text: str) -> str:
+    """Return a lowercase alphanumeric key for fuzzy matching plugin names."""
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def format_version(ver: str) -> str:
-    cleaned = ver.strip()
+def format_version_tag(version: str) -> str:
+    """Prefix a version string with 'v' unless it already starts with one."""
+    cleaned = version.strip()
     if not cleaned:
         return ""
     return cleaned if cleaned.lower().startswith("v") else f"v{cleaned}"
 
 
-def version_sort_key(ver_str: str) -> tuple[tuple[int, ...], str]:
-    nums = tuple(int(n) for n in re.findall(r"\d+", ver_str))
-    return (nums, ver_str.strip())
-
-
-def find_xml_value(parent: ET.Element, tags: tuple[str, ...]) -> str:
-    for tag in tags:
-        for el in parent.iter(tag):
-            val = el.attrib.get("Value", "").strip() or (el.text or "").strip()
-            if val:
-                return val
-    return ""
-
-
-def is_device_enabled(elem: ET.Element) -> bool:
-    for tag in ("On", "IsOn"):
-        on_el = elem.find(f"./{tag}")
-        if on_el is None:
-            continue
-        manual = on_el.find("./Manual")
-        raw_val = (
-            (manual.attrib.get("Value", "") if manual is not None else "")
-            or on_el.attrib.get("Value", "")
-            or (on_el.text or "")
-        ).strip().lower()
-        if raw_val in ("false", "0", "off", "no"):
-            return False
-        if raw_val in ("true", "1", "on", "yes"):
-            return True
-    return True
-
-
-def extract_live_version(root: ET.Element) -> str:
-    creator = root.attrib.get("Creator", "").strip()
-    if creator:
-        return creator
-    live_tag_val = find_xml_value(root, ("LiveVersion", "Creator"))
-    if live_tag_val:
-        return live_tag_val
-
-    attrs = root.attrib
-    parts = [attrs.get(k, "").strip() for k in ("MajorVersion", "MinorVersion", "PatchVersion")]
-    return (
-        ".".join(p for p in parts if p)
-        or attrs.get("Version", "").strip()
-        or find_xml_value(root, ("Version",))
-        or "version unknown"
-    )
+def version_sort_key(version_str: str) -> tuple[tuple[int, ...], str]:
+    """Sort dotted version numbers numerically (e.g., 10.2.0 > 2.9.1)."""
+    numbers = tuple(int(part) for part in re.findall(r"\d+", version_str))
+    return (numbers, version_str.strip())
 
 
 def format_display_name(raw_name: str, vendor: str) -> str:
+    """Combine vendor and plugin name without repeating the vendor prefix."""
     name = raw_name.strip() or "(unknown)"
     company = vendor.strip()
     if company and name != "(unknown)" and not name.lower().startswith(company.lower()):
@@ -99,82 +72,168 @@ def format_display_name(raw_name: str, vendor: str) -> str:
 
 
 def format_formats_tag(formats: list[str]) -> str:
+    """Format used plugin formats in canonical order, e.g. '[AU, VST3]'."""
     ordered = [fmt for fmt in FORMAT_ORDER if fmt in formats]
     extras = sorted({fmt for fmt in formats if fmt not in FORMAT_ORDER})
-    return f"[{', '.join(ordered + extras)}]" if (ordered or extras) else ""
+    combined = ordered + extras
+    return f"[{', '.join(combined)}]" if combined else ""
 
 
-def format_project_title(name: str, xml_version: str, formats: list[str], any_enabled: bool) -> str:
-    ver = format_version(xml_version)
-    base = f"{name} {ver}" if ver else name
+def format_project_plugin_title(
+    name: str,
+    xml_version: str,
+    formats: list[str],
+    any_enabled: bool,
+) -> str:
+    """Build the project-level label for a plugin entry."""
+    ver = format_version_tag(xml_version)
+    title = f"{name} {ver}" if ver else name
     fmt_tag = format_formats_tag(formats)
     if fmt_tag:
-        base = f"{base} {fmt_tag}"
-    return base if any_enabled else f"{base} [disabled]"
+        title = f"{title} {fmt_tag}"
+    return title if any_enabled else f"{title} [disabled]"
 
 
-def _extract_plugin_info(elem: ET.Element, base_fmt: str) -> dict | None:
-    fmt = next((f for tag, f in INFO_TAG_FORMATS.items() if elem.find(f".//{tag}") is not None), base_fmt)
-    info = next((elem.find(f".//{t}") for t in INFO_TAGS if elem.find(f".//{t}") is not None), elem)
+# ---------------------------------------------------------------------------
+# Ableton (.als) XML parsing
+# ---------------------------------------------------------------------------
 
-    raw_name = find_xml_value(info, ("PlugName", "Name")) or find_xml_value(elem, ("UserName",))
-    vendor = find_xml_value(info, ("Vendor", "Manufacturer"))
-    name = format_display_name(raw_name, vendor)
-    detail = find_xml_value(info, ("Path", "FilePath") if fmt == "VST2" else ("Vendor", "Manufacturer"))
+def load_als_xml_root(als_path: Path) -> ET.Element:
+    """Read an .als file (gzip-compressed XML in normal saves, or plain XML)."""
+    raw_bytes = als_path.read_bytes()
+    try:
+        xml_bytes = gzip.decompress(raw_bytes)
+    except gzip.BadGzipFile:
+        xml_bytes = raw_bytes
+    return ET.fromstring(xml_bytes)
 
-    if name == "(unknown)" and not detail:
+
+def find_first_xml_value(parent: ET.Element, tags: tuple[str, ...]) -> str:
+    """Return the first non-empty Value attribute or text content matching any tag."""
+    for tag in tags:
+        for el in parent.iter(tag):
+            value = el.attrib.get("Value", "").strip() or (el.text or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def is_device_enabled(device_elem: ET.Element) -> bool:
+    """Check Ableton's On/IsOn parameter; default to True if omitted."""
+    for tag in ("On", "IsOn"):
+        param = device_elem.find(f"./{tag}")
+        if param is None:
+            continue
+        manual = param.find("./Manual")
+        raw_state = (
+            (manual.attrib.get("Value", "") if manual is not None else "")
+            or param.attrib.get("Value", "")
+            or (param.text or "")
+        ).strip().lower()
+        if raw_state in ("false", "0", "off", "no"):
+            return False
+        if raw_state in ("true", "1", "on", "yes"):
+            return True
+    return True
+
+
+def extract_live_version(root: ET.Element) -> str:
+    """Extract the Ableton Live version string from the document root."""
+    creator = root.attrib.get("Creator", "").strip()
+    if creator:
+        return creator
+
+    tag_value = find_first_xml_value(root, ("LiveVersion", "Creator"))
+    if tag_value:
+        return tag_value
+
+    attrs = root.attrib
+    version_parts = [attrs.get(k, "").strip() for k in ("MajorVersion", "MinorVersion", "PatchVersion")]
+    return (
+        ".".join(part for part in version_parts if part)
+        or attrs.get("Version", "").strip()
+        or find_first_xml_value(root, ("Version",))
+        or "version unknown"
+    )
+
+
+def extract_plugin_from_device(device_elem: ET.Element, base_format: str) -> dict | None:
+    """Extract normalized plugin details from a VST2, VST3, or AU device element."""
+    fmt = next(
+        (f for tag, f in INFO_TAG_FORMATS.items() if device_elem.find(f".//{tag}") is not None),
+        base_format,
+    )
+    info_elem = next(
+        (device_elem.find(f".//{t}") for t in INFO_TAGS if device_elem.find(f".//{t}") is not None),
+        device_elem,
+    )
+
+    raw_name = find_first_xml_value(info_elem, ("PlugName", "Name")) or find_first_xml_value(
+        device_elem, ("UserName",)
+    )
+    vendor = find_first_xml_value(info_elem, ("Vendor", "Manufacturer"))
+    display_name = format_display_name(raw_name, vendor)
+
+    detail_tags = ("Path", "FilePath") if fmt == "VST2" else ("Vendor", "Manufacturer")
+    detail = find_first_xml_value(info_elem, detail_tags)
+
+    if display_name == "(unknown)" and not detail:
         return None
+
     return {
         "format": fmt,
-        "name": name,
-        "raw_name": raw_name.strip() or name,
-        "xml_version": find_xml_value(info, VERSION_TAGS),
+        "name": display_name,
+        "raw_name": raw_name.strip() or display_name,
+        "xml_version": find_first_xml_value(info_elem, VERSION_TAGS),
         "detail": detail,
-        "enabled": is_device_enabled(elem),
+        "enabled": is_device_enabled(device_elem),
     }
 
 
-def parse_als(als_path: Path) -> tuple[str, list[dict]]:
-    raw = als_path.read_bytes()
-    try:
-        xml_bytes = gzip.decompress(raw)
-    except gzip.BadGzipFile:
-        xml_bytes = raw
-
-    root = ET.fromstring(xml_bytes)
+def parse_als_project(als_path: Path) -> tuple[str, list[dict]]:
+    """Return (ableton_live_version, plugin_entries) for a single .als file."""
+    root = load_als_xml_root(als_path)
     live_version = extract_live_version(root)
     plugins = [
         plugin
         for elem in root.iter()
         if (base_fmt := DEVICE_FORMATS.get(elem.tag))
-        and (plugin := _extract_plugin_info(elem, base_fmt)) is not None
+        and (plugin := extract_plugin_from_device(elem, base_fmt)) is not None
     ]
     return live_version, plugins
 
 
-def read_plist(plist_path: Path) -> dict:
+# ---------------------------------------------------------------------------
+# macOS bundle inspection (Info.plist & Mach-O headers)
+# ---------------------------------------------------------------------------
+
+def read_plist_dict(plist_path: Path) -> dict:
+    """Safely load a binary or XML Info.plist as a dictionary."""
     try:
-        with plist_path.open("rb") as f:
-            data = plistlib.load(f)
+        with plist_path.open("rb") as handle:
+            data = plistlib.load(handle)
             return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
-def get_bundle_executables(bundle_path: Path, plist_data: dict | None = None) -> list[Path]:
+def find_bundle_executables(bundle_path: Path, plist_data: dict | None = None) -> list[Path]:
+    """Locate the main binary inside a macOS plugin bundle."""
     if not bundle_path.exists():
         return []
     if bundle_path.is_file():
         return [bundle_path]
 
+    # Walk up if given a path inside a plugin bundle (e.g., from a VST2 file path).
     for candidate in (bundle_path, *bundle_path.parents):
         if candidate.suffix in BUNDLE_SUFFIX_FORMATS and candidate.is_dir():
             bundle_path = candidate
             break
 
-    info = plist_data if plist_data is not None else read_plist(bundle_path / "Contents" / "Info.plist")
+    info = plist_data if plist_data is not None else read_plist_dict(bundle_path / "Contents" / "Info.plist")
     macos_dir = bundle_path / "Contents" / "MacOS"
     exec_name = str(info.get("CFBundleExecutable", "")).strip()
+
     if exec_name and (macos_dir / exec_name).is_file():
         return [macos_dir / exec_name]
     if macos_dir.is_dir():
@@ -182,50 +241,68 @@ def get_bundle_executables(bundle_path: Path, plist_data: dict | None = None) ->
     return []
 
 
-def _parse_macho_archs(exe: Path) -> list[str]:
+def _read_fat_binary_archs(handle, magic_be: int) -> list[str]:
+    """Read architectures from a multi-architecture (Universal/Fat) Mach-O header."""
+    endian = ">" if magic_be == 0xCAFEBABE else "<"
+    header_tail = handle.read(4)
+    if len(header_tail) < 4:
+        return []
+
+    arch_count = struct.unpack(f"{endian}I", header_tail)[0]
+    if not 0 < arch_count <= 16:
+        return []
+
+    # Each fat_arch entry is 20 bytes on disk, starting with a 4-byte cputype.
+    table = handle.read(arch_count * 20)
+    if len(table) < arch_count * 20:
+        return []
+
+    archs: list[str] = []
+    for idx in range(arch_count):
+        cputype = struct.unpack_from(f"{endian}I", table, idx * 20)[0]
+        arch_name = CPU_TYPE_NAMES.get(cputype)
+        if arch_name and arch_name not in archs:
+            archs.append(arch_name)
+    return archs
+
+
+def parse_macho_architectures(executable: Path) -> list[str]:
+    """Inspect a Mach-O executable header directly to list its CPU architectures."""
     try:
-        with exe.open("rb") as f:
-            header = f.read(8)
-            if len(header) < 8:
+        with executable.open("rb") as handle:
+            magic_bytes = handle.read(4)
+            if len(magic_bytes) < 4:
                 return []
 
-            magic_be = struct.unpack(">I", header[:4])[0]
-            magic_le = struct.unpack("<I", header[:4])[0]
+            magic_be = struct.unpack(">I", magic_bytes)[0]
+            magic_le = struct.unpack("<I", magic_bytes)[0]
 
             if magic_be == 0xFEEDFACF or magic_le == 0xFEEDFACF:
                 endian = ">" if magic_be == 0xFEEDFACF else "<"
-                cputype = struct.unpack(f"{endian}I", header[4:8])[0]
+                cputype_bytes = handle.read(4)
+                if len(cputype_bytes) < 4:
+                    return []
+                cputype = struct.unpack(f"{endian}I", cputype_bytes)[0]
                 return [CPU_TYPE_NAMES[cputype]] if cputype in CPU_TYPE_NAMES else []
 
             if magic_be in (0xCAFEBABE, 0xBEBAFECA):
-                endian = ">" if magic_be == 0xCAFEBABE else "<"
-                count = struct.unpack(f"{endian}I", header[4:8])[0]
-                if not 0 < count <= 16:
-                    return []
-                table_bytes = f.read(count * 20)
-                if len(table_bytes) < count * 20:
-                    return []
-                archs: list[str] = []
-                for i in range(count):
-                    cputype = struct.unpack_from(f"{endian}I", table_bytes, i * 20)[0]
-                    name = CPU_TYPE_NAMES.get(cputype)
-                    if name and name not in archs:
-                        archs.append(name)
-                return archs
+                return _read_fat_binary_archs(handle, magic_be)
     except Exception:
         return []
     return []
 
 
-def detect_bundle_arch(bundle_path: Path, plist_data: dict | None = None) -> str:
+def detect_bundle_architecture(bundle_path: Path, plist_data: dict | None = None) -> str:
+    """Summarize a plugin bundle's CPU support as 'ARM', 'Intel', or 'ARM/Intel'."""
     archs: list[str] = []
-    for exe in get_bundle_executables(bundle_path, plist_data=plist_data):
-        for arch in _parse_macho_archs(exe):
+    for exe in find_bundle_executables(bundle_path, plist_data=plist_data):
+        for arch in parse_macho_architectures(exe):
             if arch not in archs:
                 archs.append(arch)
 
     if not archs:
         return "arch unknown"
+
     has_arm = "arm64" in archs
     has_intel = "x86_64" in archs
     if has_arm and has_intel:
@@ -237,141 +314,156 @@ def detect_bundle_arch(bundle_path: Path, plist_data: dict | None = None) -> str
     return "+".join(archs)
 
 
-def extract_plist_version(bundle_path: Path, data: dict) -> str:
-    short_v = str(data.get("CFBundleShortVersionString", "")).strip()
-    build_v = str(data.get("CFBundleVersion", "")).strip()
+def decode_packed_au_version(raw_int: object) -> str:
+    """Decode an Audio Unit 32-bit packed version integer into 'major.minor.patch'."""
+    if not isinstance(raw_int, int) or isinstance(raw_int, bool):
+        return ""
+    if not 0 <= raw_int <= 0xFFFFFFFF:
+        return ""
+    major = raw_int >> 16
+    minor = (raw_int >> 8) & 0xFF
+    patch = raw_int & 0xFF
+    return f"{major}.{minor}.{patch}"
 
-    # Decode packed Audio Unit versions.
+
+def extract_plist_version(bundle_path: Path, plist_data: dict) -> str:
+    """Read the version string from a bundle's Info.plist, decoding packed AU versions."""
+    short_v = str(plist_data.get("CFBundleShortVersionString", "")).strip()
+    build_v = str(plist_data.get("CFBundleVersion", "")).strip()
+
     if bundle_path.suffix == ".component":
-        for component in data.get("AudioComponents", []):
+        for component in plist_data.get("AudioComponents", []):
             if not isinstance(component, dict):
                 continue
-            version = component.get("version")
-
-            if isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= 0xFFFFFFFF:
-                decoded = (
-                    f"{version >> 16}."
-                    f"{(version >> 8) & 0xFF}."
-                    f"{version & 0xFF}"
-                )
-
-                if short_v == str(version):
+            decoded = decode_packed_au_version(component.get("version"))
+            raw_version_str = str(component.get("version", ""))
+            if decoded:
+                if short_v == raw_version_str:
                     short_v = decoded
-
-                if build_v == str(version):
+                if build_v == raw_version_str:
                     build_v = decoded
 
     if short_v and build_v and short_v != build_v:
         return f"{short_v} ({build_v})"
-
     return short_v or build_v
 
 
 def scan_plugin_bundles_by_format() -> dict[str, dict[str, list[Path]]]:
-    by_fmt: dict[str, dict[str, list[Path]]] = {fmt: {} for fmt in PLUGIN_DIRS_BY_FORMAT}
+    """Scan standard macOS plugin folders and index bundles by format and normalized stem."""
+    indexed: dict[str, dict[str, list[Path]]] = {fmt: {} for fmt in PLUGIN_DIRS_BY_FORMAT}
+
     for fmt, dirs in PLUGIN_DIRS_BY_FORMAT.items():
         for base_dir in dirs:
             if not base_dir.is_dir():
                 continue
             for root_dir, dirnames, _ in os.walk(base_dir):
-                kept_dirs: list[str] = []
+                subfolders_to_keep: list[str] = []
                 for dirname in dirnames:
-                    full_path = Path(root_dir) / dirname
-                    if full_path.suffix in BUNDLE_SUFFIX_FORMATS:
-                        key = normalize(full_path.stem)
+                    bundle_path = Path(root_dir) / dirname
+                    if bundle_path.suffix in BUNDLE_SUFFIX_FORMATS:
+                        key = normalize_name(bundle_path.stem)
                         if key:
-                            bucket = by_fmt[fmt].setdefault(key, [])
-                            if full_path not in bucket:
-                                bucket.append(full_path)
+                            bucket = indexed[fmt].setdefault(key, [])
+                            if bundle_path not in bucket:
+                                bucket.append(bundle_path)
+                        # Do not walk inside a matched plugin bundle's internal directories.
                     else:
-                        kept_dirs.append(dirname)
-                dirnames[:] = kept_dirs
-    return by_fmt
+                        subfolders_to_keep.append(dirname)
+                dirnames[:] = subfolders_to_keep
+
+    return indexed
 
 
 class PluginInspector:
+    """Resolves project plugins against locally installed macOS bundles with caching."""
+
     def __init__(self) -> None:
-        self._scanned = False
+        self._scanned_local = False
         self.bundles_by_format: dict[str, dict[str, list[Path]]] = {}
         self.plist_cache: dict[Path, dict] = {}
-        self.plist_ver_cache: dict[Path, str] = {}
+        self.version_cache: dict[Path, str] = {}
         self.arch_cache: dict[Path, str] = {}
 
-    def _ensure_bundles(self) -> None:
-        if not self._scanned:
+    def _ensure_local_scan(self) -> None:
+        if not self._scanned_local:
             self.bundles_by_format = scan_plugin_bundles_by_format()
-            self._scanned = True
+            self._scanned_local = True
 
     def _get_plist(self, bundle: Path) -> dict:
         if bundle not in self.plist_cache:
-            self.plist_cache[bundle] = read_plist(bundle / "Contents" / "Info.plist")
+            self.plist_cache[bundle] = read_plist_dict(bundle / "Contents" / "Info.plist")
         return self.plist_cache[bundle]
 
     def _get_bundle_version(self, bundle: Path) -> str:
-        if bundle not in self.plist_ver_cache:
-            self.plist_ver_cache[bundle] = extract_plist_version(bundle, self._get_plist(bundle))
-        return self.plist_ver_cache[bundle]
+        if bundle not in self.version_cache:
+            self.version_cache[bundle] = extract_plist_version(bundle, self._get_plist(bundle))
+        return self.version_cache[bundle]
 
     def _get_bundle_arch(self, bundle: Path) -> str:
         if bundle not in self.arch_cache:
-            self.arch_cache[bundle] = detect_bundle_arch(bundle, plist_data=self._get_plist(bundle))
+            self.arch_cache[bundle] = detect_bundle_architecture(bundle, plist_data=self._get_plist(bundle))
         return self.arch_cache[bundle]
 
-    def _bundles_by_format_for_plugin(self, raw_names: list[str], details: list[str]) -> dict[str, list[Path]]:
-        found: dict[str, list[Path]] = {fmt: [] for fmt in FORMAT_ORDER}
+    def _find_matching_bundles(self, raw_names: list[str], details: list[str]) -> dict[str, list[Path]]:
+        """Collect matching local bundles across AU, VST2, and VST3 from paths and name scan."""
+        matched: dict[str, list[Path]] = {fmt: [] for fmt in FORMAT_ORDER}
 
-        def add_bundle(fmt: str, path: Path) -> None:
-            bucket = found.setdefault(fmt, [])
+        def record(fmt: str, path: Path) -> None:
+            bucket = matched.setdefault(fmt, [])
             if path not in bucket:
                 bucket.append(path)
 
+        # First check any explicit bundle paths recorded in the project file.
         for detail in details:
             if not detail:
                 continue
-            dpath = Path(detail)
-            if dpath.exists():
-                for candidate in (dpath, *dpath.parents):
+            detail_path = Path(detail)
+            if detail_path.exists():
+                for candidate in (detail_path, *detail_path.parents):
                     fmt = BUNDLE_SUFFIX_FORMATS.get(candidate.suffix)
                     if fmt and candidate.is_dir():
-                        add_bundle(fmt, candidate)
+                        record(fmt, candidate)
                         break
 
-        self._ensure_bundles()
-        keys = [k for raw_name in raw_names if (k := normalize(raw_name))]
-        for key in keys:
+        # Also search standard plugin folders so all installed formats are reported consistently.
+        self._ensure_local_scan()
+        lookup_keys = [key for raw_name in raw_names if (key := normalize_name(raw_name))]
+        for key in lookup_keys:
             for fmt in FORMAT_ORDER:
                 for bundle in self.bundles_by_format.get(fmt, {}).get(key, ()):
-                    add_bundle(fmt, bundle)
+                    record(fmt, bundle)
 
-        return found
+        return matched
 
-    def _format_local_summary(self, title: str, raw_names: list[str], details: list[str]) -> str:
-        bundles_by_fmt = self._bundles_by_format_for_plugin(raw_names, details)
-        parts: list[str] = []
+    def _best_format_summary(self, fmt: str, bundles: list[Path]) -> str:
+        """Pick the highest-version bundle for a format and return '[FMT: vX.Y - Arch]'."""
+        best_ver = ""
+        best_arch = "arch unknown"
+        for bundle in bundles:
+            ver = self._get_bundle_version(bundle)
+            arch = self._get_bundle_arch(bundle)
+            if not best_ver or version_sort_key(ver) > version_sort_key(best_ver):
+                best_ver = ver
+                best_arch = arch
 
-        for fmt in FORMAT_ORDER:
-            bundles = bundles_by_fmt.get(fmt, ())
-            if not bundles:
-                continue
-            best_ver = ""
-            best_arch = "arch unknown"
-            for bundle in bundles:
-                ver = self._get_bundle_version(bundle)
-                arch = self._get_bundle_arch(bundle)
-                if not best_ver or version_sort_key(ver) > version_sort_key(best_ver):
-                    best_ver = ver
-                    best_arch = arch
+        ver_label = format_version_tag(best_ver) if best_ver else "version unknown"
+        return f"[{fmt}: {ver_label} - {best_arch}]"
 
-            ver_display = format_version(best_ver) if best_ver else "version unknown"
-            parts.append(f"[{fmt}: {ver_display} - {best_arch}]")
-
-        if not parts:
+    def _format_with_local_info(self, title: str, raw_names: list[str], details: list[str]) -> str:
+        bundles_by_fmt = self._find_matching_bundles(raw_names, details)
+        format_summaries = [
+            self._best_format_summary(fmt, bundles_by_fmt.get(fmt, ()))
+            for fmt in FORMAT_ORDER
+            if bundles_by_fmt.get(fmt)
+        ]
+        if not format_summaries:
             return f"{title} | no local match found"
-        return f"{title} | local: {' '.join(parts)}"
+        return f"{title} | local: {' '.join(format_summaries)}"
 
-    def resolve_project(self, raw_plugins: list[dict], show_local: bool = False) -> list[str]:
+    def _group_project_plugins(self, raw_plugins: list[dict]) -> list[dict]:
+        """Deduplicate plugin occurrences sharing the same display name and project version."""
         grouped: dict[tuple[str, str], dict] = {}
-        order: list[tuple[str, str]] = []
+        ordered_keys: list[tuple[str, str]] = []
 
         for raw in raw_plugins:
             key = (raw["name"], raw["xml_version"])
@@ -384,7 +476,7 @@ class PluginInspector:
                     "raw_names": [],
                     "details": [],
                 }
-                order.append(key)
+                ordered_keys.append(key)
 
             entry = grouped[key]
             if raw["format"] and raw["format"] not in entry["formats"]:
@@ -396,33 +488,55 @@ class PluginInspector:
             if raw["detail"] and raw["detail"] not in entry["details"]:
                 entry["details"].append(raw["detail"])
 
-        lines: list[str] = []
-        for key in order:
-            entry = grouped[key]
-            title = format_project_title(
+        return [grouped[key] for key in ordered_keys]
+
+    def format_plugin_lines(self, raw_plugins: list[dict], show_local: bool = False) -> list[str]:
+        """Group matching project plugins and format one line per unique plugin entry."""
+        plugin_lines: list[str] = []
+        for entry in self._group_project_plugins(raw_plugins):
+            title = format_project_plugin_title(
                 entry["name"],
                 entry["xml_version"],
                 entry["formats"],
                 entry["any_enabled"],
             )
-            if not show_local:
-                lines.append(title)
+            if show_local:
+                plugin_lines.append(self._format_with_local_info(title, entry["raw_names"], entry["details"]))
             else:
-                lines.append(self._format_local_summary(title, entry["raw_names"], entry["details"]))
+                plugin_lines.append(title)
+        return plugin_lines
 
-        return lines
+
+# ---------------------------------------------------------------------------
+# Folder discovery & CLI entry point
+# ---------------------------------------------------------------------------
+
+def pick_most_recent_file(files: list[Path]) -> Path:
+    """Return the file with the most recent modification time (st_mtime)."""
+    return max(files, key=lambda path: path.stat().st_mtime)
 
 
 def group_als_by_folder(root_dir: Path) -> list[tuple[str, list[Path]]]:
+    """Find .als files recursively (excluding Backup folders and AppleDouble '._' files)."""
     by_folder: dict[Path, list[Path]] = {}
-    for als in root_dir.rglob("*.als"):
-        if als.name.startswith("._"):
+    for als_path in root_dir.rglob("*.als"):
+        if als_path.name.startswith("._"):
             continue
-        if any(part.lower() == "backup" for part in als.relative_to(root_dir).parts):
+        if any(part.lower() == "backup" for part in als_path.relative_to(root_dir).parts):
             continue
-        by_folder.setdefault(als.parent, []).append(als)
+        by_folder.setdefault(als_path.parent, []).append(als_path)
 
     return [(folder.name, files) for folder, files in sorted(by_folder.items())]
+
+
+def _print_project_report(als_path: Path, count: int, live_ver: str, plugin_lines: list[str]) -> None:
+    """Print the project summary header and indented plugin lines."""
+    latest_note = f" (latest of {count} .als in folder)" if count > 1 else ""
+    noun = "plugin" if len(plugin_lines) == 1 else "plugins"
+    print(f"{als_path.name}{latest_note} | {live_ver} | {len(plugin_lines)} {noun}")
+    for line in plugin_lines:
+        print(f"  {line}")
+    print(flush=True)
 
 
 def main() -> None:
@@ -456,21 +570,16 @@ def main() -> None:
                 count = 1
             else:
                 assert folder_files is not None
-                als_path = max(folder_files, key=lambda p: p.stat().st_mtime)
+                als_path = pick_most_recent_file(folder_files)
                 count = len(folder_files)
 
-            live_ver, raw_plugins = parse_als(als_path)
-            lines = inspector.resolve_project(raw_plugins, show_local=args.show_local)
+            live_ver, raw_plugins = parse_als_project(als_path)
+            plugin_lines = inspector.format_plugin_lines(raw_plugins, show_local=args.show_local)
         except Exception as exc:
             print(f"Warning: Could not read {label} ({exc})", file=sys.stderr)
             continue
 
-        note = f" (latest of {count} .als in folder)" if count > 1 else ""
-        plugin_word = "plugin" if len(lines) == 1 else "plugins"
-        print(f"{als_path.name}{note} | {live_ver} | {len(lines)} {plugin_word}")
-        for line in lines:
-            print(f"  {line}")
-        print(flush=True)
+        _print_project_report(als_path, count, live_ver, plugin_lines)
 
 
 if __name__ == "__main__":
