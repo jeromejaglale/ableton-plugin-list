@@ -2,8 +2,9 @@
 """List third-party plugins used in Ableton Live (.als) projects.
 
 By default, the script reads only the .als project files and prints each plugin's
-name, saved version (if present), format(s), and enabled state. Passing
---show-local also scans macOS plugin folders to report the latest installed
+name, saved version (if present), format(s), and enabled state.
+
+Passing --show-local also scans macOS plugin folders to report the latest installed
 version and CPU architecture (ARM, Intel, or ARM/Intel) per format.
 """
 
@@ -511,6 +512,18 @@ class PluginInspector:
 # Folder discovery & CLI entry point
 # ---------------------------------------------------------------------------
 
+def parse_cli_args() -> argparse.Namespace:
+    """Parse command-line arguments for the CLI."""
+    parser = argparse.ArgumentParser(description="List plugins used in Ableton .als files.")
+    parser.add_argument("target", type=Path, help="Path to an .als file or a root folder containing Ableton projects")
+    parser.add_argument(
+        "--show-local",
+        action="store_true",
+        help="Inspect and display locally installed plugin version, format, and architecture",
+    )
+    return parser.parse_args()
+
+
 def pick_most_recent_file(files: list[Path]) -> Path:
     """Return the file with the most recent modification time (st_mtime)."""
     return max(files, key=lambda path: path.stat().st_mtime)
@@ -529,6 +542,25 @@ def group_als_by_folder(root_dir: Path) -> list[tuple[str, list[Path]]]:
     return [(folder.name, files) for folder, files in sorted(by_folder.items())]
 
 
+def build_scan_candidates(target: Path) -> list[tuple[str, Path | None, list[Path] | None]]:
+    """Build (label, single_file, folder_files) items from a single .als file or project folder."""
+    if target.is_file():
+        return [(target.name, target, None)]
+    folder_groups = group_als_by_folder(target)
+    return [(folder_name, None, files) for folder_name, files in folder_groups]
+
+
+def select_als_for_candidate(
+    single_file: Path | None,
+    folder_files: list[Path] | None,
+) -> tuple[Path, int]:
+    """Choose the .als file to inspect and return (als_path, als_count_in_folder)."""
+    if single_file is not None:
+        return single_file, 1
+    assert folder_files is not None
+    return pick_most_recent_file(folder_files), len(folder_files)
+
+
 def _print_project_report(als_path: Path, count: int, live_ver: str, plugin_lines: list[str]) -> None:
     """Print the project summary header and indented plugin lines."""
     latest_note = f" (latest of {count} .als in folder)" if count > 1 else ""
@@ -539,47 +571,45 @@ def _print_project_report(als_path: Path, count: int, live_ver: str, plugin_line
     print(flush=True)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="List plugins used in Ableton .als files.")
-    parser.add_argument("target", type=Path, help="Path to an .als file or a root folder containing Ableton projects")
-    parser.add_argument(
-        "--show-local",
-        action="store_true",
-        help="Inspect and display locally installed plugin version, format, and architecture",
-    )
-    args = parser.parse_args()
+def inspect_and_print_candidate(
+    inspector: PluginInspector,
+    label: str,
+    single_file: Path | None,
+    folder_files: list[Path] | None,
+    show_local: bool,
+) -> None:
+    """Inspect one project candidate and print its report, warning on unreadable files."""
+    try:
+        als_path, count = select_als_for_candidate(single_file, folder_files)
+        live_ver, raw_plugins = parse_als_project(als_path)
+        plugin_lines = inspector.format_plugin_lines(raw_plugins, show_local=show_local)
+    except Exception as exc:
+        print(f"Warning: Could not read {label} ({exc})", file=sys.stderr)
+        return
 
+    _print_project_report(als_path, count, live_ver, plugin_lines)
+
+
+def main() -> None:
+    args = parse_cli_args()
     target = args.target.expanduser().resolve()
     if not target.exists():
         sys.exit(f"Path not found: {target}")
 
-    if target.is_file():
-        candidates: list[tuple[str, Path | None, list[Path] | None]] = [(target.name, target, None)]
-    else:
-        folder_groups = group_als_by_folder(target)
-        if not folder_groups:
-            print(f"No .als files found under: {target}")
-            return
-        candidates = [(folder_name, None, files) for folder_name, files in folder_groups]
+    candidates = build_scan_candidates(target)
+    if not candidates:
+        print(f"No .als files found under: {target}")
+        return
 
     inspector = PluginInspector()
     for label, single_file, folder_files in candidates:
-        try:
-            if single_file is not None:
-                als_path = single_file
-                count = 1
-            else:
-                assert folder_files is not None
-                als_path = pick_most_recent_file(folder_files)
-                count = len(folder_files)
-
-            live_ver, raw_plugins = parse_als_project(als_path)
-            plugin_lines = inspector.format_plugin_lines(raw_plugins, show_local=args.show_local)
-        except Exception as exc:
-            print(f"Warning: Could not read {label} ({exc})", file=sys.stderr)
-            continue
-
-        _print_project_report(als_path, count, live_ver, plugin_lines)
+        inspect_and_print_candidate(
+            inspector=inspector,
+            label=label,
+            single_file=single_file,
+            folder_files=folder_files,
+            show_local=args.show_local,
+        )
 
 
 if __name__ == "__main__":
