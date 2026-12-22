@@ -130,4 +130,11 @@ $ python3 ableton_plugin_list.py jj_ableton_projects | tee my_plugins.txt
 * Save the output to a file, as explained above.
 * Upload that file to an AI (ChatGPT, Gemini, etc.) and ask for insights.
 
-For example, this is a sample of what I got with ChatGPT: <https://jeromejaglale.com/shared/list_ableton_projects_plugins/analysis_chatgpt.html>
+Example analysis by ChatGPT: https://jeromejaglale.com/shared/list_ableton_projects_plugins/analysis_chatgpt.html
+
+# Prompt ideas
+
+* Most-used instruments and effects?
+* Most-used manufacturers?
+* Which projects use the most plugins?
+* Insights about my music production habits?
