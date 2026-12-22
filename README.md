@@ -132,7 +132,7 @@ $ python3 ableton_plugin_list.py jj_ableton_projects | tee my_plugins.txt
 
 Example analysis by ChatGPT: https://jeromejaglale.com/shared/list_ableton_projects_plugins/analysis_chatgpt.html
 
-# Prompt ideas
+### Prompt ideas
 
 * Most-used instruments and effects?
 * Most-used manufacturers?
