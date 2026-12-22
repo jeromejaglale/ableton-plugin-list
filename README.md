@@ -2,6 +2,8 @@
 
 Python script listing the plugins (VST2, VST3, AU) used in Ableton Live projects.
 
+Developed with Gemini.
+
 ## Requirements
 - macOS
 - Python 3.10 or later (installation below, if needed)
