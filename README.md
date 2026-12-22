@@ -1,4 +1,4 @@
-# List Ableton project plugins
+# List plugins in Ableton projects
 
 Python script listing the plugins (VST2, VST3, AU) used in Ableton Live projects.
 
